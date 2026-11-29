@@ -10,6 +10,45 @@ GitHub workflows I use across my projects.
 |---|---|
 | `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description). |
 
+## Stacks
+
+Projects use a small set of fixed stacks, so CI, skills and review rules only
+have to be built once per stack and agents work with known conventions.
+
+### Web apps
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | TypeScript, `strict` | Type errors are the fastest feedback for agents |
+| Framework | Next.js (App Router), `output: 'standalone'` | Most training data, settled conventions, self-hostable as a Docker image |
+| UI | Tailwind CSS + shadcn/ui | Components live as code in the repo |
+| Database | PostgreSQL + Drizzle ORM | Schema as TypeScript, typed queries |
+| Validation | Zod | One schema for forms, API and types |
+| Unit tests | Vitest, coverage as `lcov` for SonarQube | |
+| E2E tests | Playwright | Agents can verify the UI themselves |
+| Lint | ESLint (Next.js preset) | |
+| Package manager | pnpm | Strict, fast, lockfile in CI |
+| Quality gate | SonarQube Cloud ("Sonar way": no new issues, coverage on new code) | |
+
+## Reusable workflows
+
+| Workflow | For | Jobs |
+|---|---|---|
+| `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
+
+Call it from the project's `.github/workflows/ci.yml`:
+
+```yaml
+jobs:
+  ci:
+    uses: streichnoah/software-factory/.github/workflows/ci-node.yml@main
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+```
+
+The conventions a project must follow are documented at the top of each
+workflow file.
+
 ## Usage
 
 ### Create a new project
