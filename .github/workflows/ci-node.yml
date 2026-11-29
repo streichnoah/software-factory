@@ -1,0 +1,119 @@
+# Reusable CI for Node.js / TypeScript web apps (pnpm):
+# lint + typecheck, unit tests with coverage, build, SonarQube Cloud.
+#
+# Caller example (in the project repository):
+#
+#   jobs:
+#     ci:
+#       uses: streichnoah/software-factory/.github/workflows/ci-node.yml@main
+#       secrets:
+#         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+#
+# Conventions the project must follow:
+#   - Node version in .nvmrc, pnpm version in package.json "packageManager"
+#   - scripts: lint, typecheck, test:coverage (writes coverage/lcov.info), build
+#   - tests named *.test.ts(x) or *.spec.ts(x)
+# Sonar organization and project key are derived from the repository
+# (<owner>, <owner>_<repo>) unless given as inputs.
+
+name: CI (Node)
+
+on:
+  workflow_call:
+    inputs:
+      sonar-organization:
+        description: SonarQube Cloud organization key. Default is the repository owner.
+        type: string
+        default: ""
+      sonar-project-key:
+        description: SonarQube Cloud project key. Default is <owner>_<repository>.
+        type: string
+        default: ""
+    secrets:
+      SONAR_TOKEN:
+        description: SonarQube Cloud token of the project.
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  check:
+    name: Lint and typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6 # version from package.json "packageManager"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:coverage
+      - name: Upload coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+  sonar:
+    name: SonarQube
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, Sonar needs it to detect new code
+
+      - name: Download coverage
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage
+          path: coverage
+
+      - name: SonarQube Cloud scan
+        uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.organization=${{ inputs.sonar-organization || github.repository_owner }}
+            -Dsonar.projectKey=${{ inputs.sonar-project-key || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+            -Dsonar.sources=.
+            -Dsonar.exclusions=**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx,coverage/**,public/**
+            -Dsonar.tests=.
+            -Dsonar.test.inclusions=**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx
+            -Dsonar.coverage.exclusions=**/*.config.ts,**/*.config.mjs,**/*.config.js
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
+            -Dsonar.qualitygate.wait=true
