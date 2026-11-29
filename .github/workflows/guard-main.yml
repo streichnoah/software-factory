@@ -1,0 +1,91 @@
+# Reusable guard for the default branch.
+#
+# Runs on every push to main and checks that each pushed commit belongs to a
+# merged pull request. Commits that do not are reported in a new issue with
+# the label "guard". This detects direct pushes after the fact; it cannot
+# prevent them (that needs branch protection, which GitHub Free does not offer
+# for private repositories).
+#
+# Commits with the trailer "Factory-Bootstrap: true" are skipped. new-project.sh
+# uses it for the initial scaffold commit.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     push:
+#       branches: [main]
+#   permissions:
+#     contents: read
+#     issues: write
+#     pull-requests: read
+#   jobs:
+#     guard:
+#       uses: streichnoah/software-factory/.github/workflows/guard-main.yml@main
+
+name: Guard main
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  check:
+    name: Commits come from pull requests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pushed commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+        run: |
+          set -euo pipefail
+
+          # The association between a merge commit and its PR can lag a few seconds.
+          sleep 10
+
+          violations=""
+          while IFS=$'\t' read -r sha author message; do
+            [ -n "$sha" ] || continue
+            if gh api "repos/$REPO/commits/$sha" --jq '.commit.message' \
+                | grep -qE '^Factory-Bootstrap: true$'; then
+              echo "skip $sha (bootstrap commit)"
+              continue
+            fi
+            merged=$(gh api "repos/$REPO/commits/$sha/pulls" \
+              --jq '[.[] | select(.merged_at != null)] | length')
+            if [ "$merged" -eq 0 ]; then
+              echo "::warning::$sha is not part of a merged pull request"
+              violations+="| [\`${sha:0:7}\`](https://github.com/$REPO/commit/$sha) | $author | ${message} |"$'\n'
+            else
+              echo "ok   $sha (merged pull request)"
+            fi
+          done < <(jq -r '.[] | [.id, .author.name, (.message | split("\n")[0] | gsub("\\|"; "/"))] | @tsv' <<<"$COMMITS")
+
+          if [ -z "$violations" ]; then
+            echo "All pushed commits come from merged pull requests."
+            exit 0
+          fi
+
+          gh label create guard --repo "$REPO" --color B60205 \
+            --description "Direct pushes to main detected by the guard" --force >/dev/null
+
+          body=$(cat <<BODY
+          These commits were pushed to \`main\` without a merged pull request.
+          Push by: \`$ACTOR\`
+
+          | Commit | Author | Message |
+          |---|---|---|
+          $violations
+          Check whether the change is intended. If not, revert it through a pull request.
+          BODY
+          )
+          gh issue create --repo "$REPO" --label guard \
+            --title "Direct push to main by $ACTOR" --body "$body"
+          echo "::error::Direct push to main detected, issue created."
+          exit 1

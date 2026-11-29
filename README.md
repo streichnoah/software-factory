@@ -35,6 +35,7 @@ have to be built once per stack and agents work with known conventions.
 | Workflow | For | Jobs |
 |---|---|---|
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
+| `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 
 Call it from the project's `.github/workflows/ci.yml`:
 

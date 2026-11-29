@@ -345,6 +345,7 @@ chore: scaffold project with project-kickoff
 Generate CLAUDE.md, README.md, .gitignore and the initial folder
 layout from the project description.
 
+Factory-Bootstrap: true
 Co-Authored-By: Claude <noreply@anthropic.com>
 EOF
     ok "committed $(git -C "$DIR" log -1 --format=%h)"
@@ -362,7 +363,7 @@ EOF
 
 branch_protection() {
   step "Branch protection"
-  skip "planned in milestone M5"
+  skip "not available for private repos on GitHub Free; the main guard workflow from the template reports direct pushes"
 }
 
 issue_automation() {
