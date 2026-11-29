@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+# new-project.sh - create a new project from the software-factory template.
+#
+# Creates a GitHub repository from the template, clones it into the current
+# directory, installs the factory plugins and lets Claude scaffold the project.
+# Every step detects work that is already done, so after a failure you can run
+# the same command again and it continues where it stopped.
+
+set -Eeuo pipefail
+
+TEMPLATE_REPO="${FACTORY_TEMPLATE_REPO:-streichnoah/project-template}"
+MARKETPLACE_NAME="${FACTORY_MARKETPLACE_NAME:-software-factory}"
+MARKETPLACE_REPO="${FACTORY_MARKETPLACE_REPO:-streichnoah/software-factory}"
+
+NAME=""
+DESCRIPTION=""
+STACK=""
+VISIBILITY=""
+ASSUME_YES=0
+
+OWNER=""
+DIR=""
+REPO_EXISTS=0
+
+TOTAL_STEPS=9
+CURRENT_STEP=0
+CURRENT_LABEL="argument parsing"
+
+# ---------------------------------------------------------------- output
+
+if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+  BOLD=$'\e[1m' DIM=$'\e[2m' RED=$'\e[31m' GREEN=$'\e[32m' YELLOW=$'\e[33m' RESET=$'\e[0m'
+else
+  BOLD="" DIM="" RED="" GREEN="" YELLOW="" RESET=""
+fi
+
+info() { printf '%s\n' "$*" >&2; }
+step() {
+  CURRENT_STEP=$((CURRENT_STEP + 1))
+  CURRENT_LABEL=$1
+  printf '\n%s[%d/%d] %s%s\n' "$BOLD" "$CURRENT_STEP" "$TOTAL_STEPS" "$1" "$RESET" >&2
+}
+ok()     { printf '      %sdone%s     %s\n' "$GREEN" "$RESET" "${1:-}" >&2; }
+skip()   { printf '      %sskipped%s  %s\n' "$DIM" "$RESET" "${1:-}" >&2; }
+warn()   { printf '      %swarning%s  %s\n' "$YELLOW" "$RESET" "$*" >&2; }
+detail() { printf '      %s%s%s\n' "$DIM" "$*" "$RESET" >&2; }
+indent() { sed 's/^/      /' >&2; }
+die()    { printf '\n%serror:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
+
+on_error() {
+  local code=$?
+  # The trap is inherited by subshells; report only once, from the main shell.
+  [[ $BASH_SUBSHELL -gt 0 ]] && return
+  printf '\n%sfailed%s in step %d/%d (%s), exit code %d.\n' \
+    "$RED" "$RESET" "$CURRENT_STEP" "$TOTAL_STEPS" "$CURRENT_LABEL" "$code" >&2
+  printf 'Fix the cause and run the same command again from the same directory.\n' >&2
+  printf 'Finished steps are detected and skipped.\n' >&2
+}
+trap on_error ERR
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [options] [name]
+
+Create a GitHub repository from the project template, clone it into the
+current directory, install the factory plugins and scaffold the project
+with Claude.
+
+Options:
+  -n, --name NAME          Repository name: lowercase letters, digits, hyphens
+  -d, --description TEXT   What the project should become
+  -s, --stack TEXT         Language and stack, e.g. "go" or "typescript, react"
+      --public             Create a public repository
+      --private            Create a private repository
+  -y, --yes                Never prompt: fail on missing values, commit without asking
+  -h, --help               Show this help
+
+Missing values are asked for interactively.
+
+Environment:
+  FACTORY_TEMPLATE_REPO     template repository  (default: $TEMPLATE_REPO)
+  FACTORY_MARKETPLACE_NAME  marketplace name     (default: $MARKETPLACE_NAME)
+  FACTORY_MARKETPLACE_REPO  marketplace repo     (default: $MARKETPLACE_REPO)
+  NO_COLOR                  disable colored output
+EOF
+}
+
+# ---------------------------------------------------------------- input
+
+interactive() { [[ $ASSUME_YES -eq 0 && -t 0 ]]; }
+
+valid_name() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 100 ]]; }
+
+# ask VAR "Question" [default]
+ask() {
+  local var=$1 question=$2 default=${3:-} answer=""
+  [[ -n ${!var} ]] && return 0
+  if ! interactive; then
+    if [[ -n $default ]]; then
+      printf -v "$var" '%s' "$default"
+      return 0
+    fi
+    die "missing value: $question. Pass it as an option, see --help."
+  fi
+  while [[ -z $answer ]]; do
+    if [[ -n $default ]]; then
+      read -rp "$question [$default]: " answer || die "input closed"
+      answer=${answer:-$default}
+    else
+      read -rp "$question: " answer || die "input closed"
+    fi
+  done
+  printf -v "$var" '%s' "$answer"
+}
+
+# confirm "Question" y|n  -> returns 0 for yes
+confirm() {
+  local question=$1 default=${2:-n} answer hint
+  [[ $ASSUME_YES -eq 1 ]] && return 0
+  if [[ ! -t 0 ]]; then [[ $default == y ]]; return; fi
+  [[ $default == y ]] && hint="Y/n" || hint="y/N"
+  read -rp "      $question [$hint]: " answer || die "input closed"
+  answer=${answer:-$default}
+  [[ ${answer,,} == y || ${answer,,} == yes ]]
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      -n|--name)        [[ $# -ge 2 ]] || die "$1 needs a value"; NAME=$2; shift 2 ;;
+      -d|--description) [[ $# -ge 2 ]] || die "$1 needs a value"; DESCRIPTION=$2; shift 2 ;;
+      -s|--stack)       [[ $# -ge 2 ]] || die "$1 needs a value"; STACK=$2; shift 2 ;;
+      --public)         VISIBILITY=public; shift ;;
+      --private)        VISIBILITY=private; shift ;;
+      -y|--yes)         ASSUME_YES=1; shift ;;
+      -h|--help)        usage; exit 0 ;;
+      -*)               die "unknown option: $1 (see --help)" ;;
+      *)                [[ -z $NAME ]] || die "unexpected argument: $1"; NAME=$1; shift ;;
+    esac
+  done
+}
+
+collect_input() {
+  while true; do
+    ask NAME "Repository name"
+    valid_name "$NAME" && break
+    interactive || die "invalid name '$NAME': use lowercase letters, digits and single hyphens"
+    info "Invalid name. Use lowercase letters, digits and single hyphens, e.g. my-api."
+    NAME=""
+  done
+
+  ask DESCRIPTION "What should the project become"
+  ask STACK "Language and stack"
+
+  while true; do
+    ask VISIBILITY "Visibility (public/private)" "private"
+    [[ $VISIBILITY == public || $VISIBILITY == private ]] && break
+    interactive || die "invalid visibility '$VISIBILITY': use public or private"
+    VISIBILITY=""
+  done
+
+  DIR="$PWD/$NAME"
+}
+
+# ---------------------------------------------------------------- helpers
+
+origin_matches() {
+  local url
+  url=$(git -C "$DIR" remote get-url origin 2>/dev/null) || return 1
+  url=${url%.git}
+  [[ $url == */"$OWNER/$NAME" || $url == *:"$OWNER/$NAME" ]]
+}
+
+marketplace_known() {
+  claude plugin marketplace list --json \
+    | jq -e --arg n "$MARKETPLACE_NAME" 'any(.[]; .name == $n)' >/dev/null
+}
+
+plugin_installed_here() {
+  claude plugin list --json \
+    | jq -e --arg id "$1" --arg path "$DIR" \
+        'any(.[]; .id == $id and .projectPath == $path)' >/dev/null
+}
+
+# ---------------------------------------------------------------- steps
+
+preflight() {
+  step "Preflight checks"
+
+  local cmd
+  for cmd in git gh claude jq; do
+    command -v "$cmd" >/dev/null || die "'$cmd' not found in PATH"
+  done
+  gh auth status >/dev/null 2>&1 || die "gh is not logged in. Run: gh auth login"
+  OWNER=$(gh api user --jq .login)
+
+  [[ $(gh repo view "$TEMPLATE_REPO" --json isTemplate --jq .isTemplate 2>/dev/null) == true ]] \
+    || die "template '$TEMPLATE_REPO' not found or not marked as template"
+
+  if gh repo view "$OWNER/$NAME" >/dev/null 2>&1; then
+    REPO_EXISTS=1
+    # Only ever continue on repositories that were generated from the template,
+    # never on unrelated ones (e.g. the factory itself).
+    local source
+    source=$(gh repo view "$OWNER/$NAME" --json templateRepository \
+      --jq '.templateRepository | if . then "\(.owner.login)/\(.name)" else "" end')
+    [[ $source == "$TEMPLATE_REPO" ]] \
+      || die "$OWNER/$NAME already exists and was not created from $TEMPLATE_REPO"
+  fi
+
+  if [[ -e $DIR ]]; then
+    [[ -d $DIR/.git ]] || die "'$DIR' exists and is not a git repository"
+    origin_matches || die "'$DIR' exists but its origin is not $OWNER/$NAME"
+    [[ $REPO_EXISTS -eq 1 ]] || die "'$DIR' exists but the GitHub repository does not"
+    ok "resuming: $OWNER/$NAME and $DIR already exist"
+    return
+  fi
+
+  if [[ $REPO_EXISTS -eq 1 ]]; then
+    if [[ $ASSUME_YES -eq 1 ]]; then
+      die "$OWNER/$NAME already exists. To resume, run from the directory that contains its clone."
+    fi
+    confirm "$OWNER/$NAME already exists. Clone it and continue?" n \
+      || die "aborted, nothing changed"
+  fi
+  ok "$OWNER/$NAME -> $DIR"
+}
+
+create_repo() {
+  step "Create repository"
+  if [[ $REPO_EXISTS -eq 1 ]]; then
+    skip "$OWNER/$NAME exists"
+    return
+  fi
+  local short_desc
+  short_desc=$(printf '%s' "$DESCRIPTION" | tr '\n' ' ' | cut -c1-300)
+  gh repo create "$OWNER/$NAME" --template "$TEMPLATE_REPO" "--$VISIBILITY" \
+    --description "$short_desc" >/dev/null
+  ok "https://github.com/$OWNER/$NAME ($VISIBILITY)"
+}
+
+clone_repo() {
+  step "Clone repository"
+  if [[ -d $DIR/.git ]]; then
+    skip "$DIR exists"
+    return
+  fi
+  # GitHub copies the template asynchronously, so the first clones can be empty.
+  local attempt
+  for attempt in {1..15}; do
+    if gh repo clone "$OWNER/$NAME" "$DIR" -- --quiet 2>/dev/null \
+        && [[ -f $DIR/.claude/settings.json ]]; then
+      ok "$DIR"
+      return
+    fi
+    [[ -d $DIR ]] && rm -rf -- "$DIR"
+    detail "repository not ready yet, retrying ($attempt/15)"
+    sleep 2
+  done
+  die "could not clone $OWNER/$NAME with the template content"
+}
+
+ensure_marketplace() {
+  step "Marketplace $MARKETPLACE_NAME"
+  if marketplace_known; then
+    claude plugin marketplace update "$MARKETPLACE_NAME" >/dev/null
+    ok "updated to latest"
+  else
+    claude plugin marketplace add "$MARKETPLACE_REPO" >/dev/null
+    ok "added from $MARKETPLACE_REPO"
+  fi
+}
+
+install_plugins() {
+  step "Install plugins"
+  local settings=$DIR/.claude/settings.json plugins plugin
+  plugins=$(jq -r '.enabledPlugins // {} | to_entries[] | select(.value == true) | .key' "$settings")
+  if [[ -z $plugins ]]; then
+    skip "no plugins enabled in .claude/settings.json"
+    return
+  fi
+  while IFS= read -r plugin; do
+    if plugin_installed_here "$plugin"; then
+      skip "$plugin already installed"
+      continue
+    fi
+    (cd "$DIR" && claude plugin install "$plugin" --scope project >/dev/null)
+    ok "$plugin"
+  done <<<"$plugins"
+
+  if ! git -C "$DIR" diff --quiet -- .claude/settings.json; then
+    warn ".claude/settings.json was changed by the installer, review it before committing"
+  fi
+}
+
+kickoff() {
+  step "Kickoff with Claude"
+  if [[ -f $DIR/CLAUDE.md ]]; then
+    skip "CLAUDE.md exists"
+    return
+  fi
+  detail "Claude is scaffolding the project, this can take a few minutes"
+
+  local prompt output
+  prompt=$(cat <<EOF
+Use the project-kickoff skill to scaffold this repository.
+
+Project name: $NAME
+Stack: $STACK
+
+Description:
+$DESCRIPTION
+EOF
+)
+  output=$(cd "$DIR" && claude -p "$prompt" \
+    --permission-mode acceptEdits \
+    --allowedTools "Skill" "Read" "Write" "Edit" "Glob" "Grep" \
+      "Bash(mkdir *)" "Bash(touch *)" "Bash(ls *)" \
+    --disallowedTools "Bash(git commit *)" "Bash(git push *)")
+
+  [[ -f $DIR/CLAUDE.md ]] || {
+    printf '%s\n' "$output" | indent
+    die "kickoff finished without creating CLAUDE.md"
+  }
+  printf '%s\n' "$output" | indent
+  ok "project scaffolded"
+}
+
+commit_and_push() {
+  step "Commit and push"
+  local status
+  status=$(git -C "$DIR" status --porcelain)
+
+  if [[ -n $status ]]; then
+    git -C "$DIR" status --short | indent
+    if ! confirm "Commit these changes and push them to main?" y; then
+      skip "not committed. Review, then commit and push yourself:"
+      detail "cd $DIR && git add -A && git commit && git push"
+      return
+    fi
+    git -C "$DIR" add -A
+    git -C "$DIR" commit --quiet -F - <<'EOF'
+chore: scaffold project with project-kickoff
+
+Generate CLAUDE.md, README.md, .gitignore and the initial folder
+layout from the project description.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+EOF
+    ok "committed $(git -C "$DIR" log -1 --format=%h)"
+  else
+    skip "nothing to commit"
+  fi
+
+  if [[ $(git -C "$DIR" rev-list --count '@{u}..HEAD') -gt 0 ]]; then
+    git -C "$DIR" push --quiet
+    ok "pushed to origin/main"
+  else
+    skip "nothing to push"
+  fi
+}
+
+branch_protection() {
+  step "Branch protection"
+  skip "planned in milestone M5"
+}
+
+issue_automation() {
+  step "Issue automation (label, secret)"
+  skip "planned in milestone M6"
+}
+
+summary() {
+  printf '\n%sProject ready%s\n' "$BOLD" "$RESET" >&2
+  printf '  Repository  https://github.com/%s/%s\n' "$OWNER" "$NAME" >&2
+  printf '  Local       %s\n' "$DIR" >&2
+  printf '\n  Next: cd %s && claude\n' "$NAME" >&2
+}
+
+# ---------------------------------------------------------------- main
+
+main() {
+  parse_args "$@"
+  collect_input
+  preflight
+  create_repo
+  clone_repo
+  ensure_marketplace
+  install_plugins
+  kickoff
+  commit_and_push
+  branch_protection
+  issue_automation
+  summary
+}
+
+main "$@"
