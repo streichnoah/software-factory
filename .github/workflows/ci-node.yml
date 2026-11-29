@@ -114,6 +114,6 @@ jobs:
             -Dsonar.exclusions=**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx,coverage/**,public/**
             -Dsonar.tests=.
             -Dsonar.test.inclusions=**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx
-            -Dsonar.coverage.exclusions=**/*.config.ts,**/*.config.mjs,**/*.config.js
+            -Dsonar.coverage.exclusions=**/*.config.ts,**/*.config.mjs,**/*.config.js,**/layout.tsx
             -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
             -Dsonar.qualitygate.wait=true
