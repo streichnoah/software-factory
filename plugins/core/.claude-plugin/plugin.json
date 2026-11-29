@@ -1,0 +1,8 @@
+{
+  "name": "core",
+  "description": "The base for every software project",
+  "author": {
+    "name": "Noah Streich"
+  },
+  "license": "MIT"
+}

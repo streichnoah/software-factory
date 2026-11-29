@@ -1,0 +1,14 @@
+{
+  "name": "software-factory",
+  "description": "Shared Claude Code plugins, skills and conventions for my projects",
+  "owner": {
+    "name": "Noah Streich"
+  },
+  "plugins": [
+    {
+      "name": "core",
+      "source": "./plugins/core",
+      "description": "The base for every software project"
+    }
+  ]
+}
