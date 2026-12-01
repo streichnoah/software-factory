@@ -41,6 +41,10 @@ name: Fix CI
 on:
   workflow_call:
     inputs:
+      model:
+        description: Model that fixes failing CI.
+        type: string
+        default: claude-sonnet-5-5
       max-attempts:
         description: Fix attempts per pull request before handing over to a human.
         type: number
@@ -172,6 +176,7 @@ jobs:
           # With allowed_bots the action does not use auto mode, so this list
           # is exactly what Claude may run.
           claude_args: |
+            --model ${{ inputs.model }}
             --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*)"
           prompt: |
             CI failed on pull request #${{ steps.ctx.outputs.pr }} (branch `${{ steps.ctx.outputs.branch }}`), which you opened.

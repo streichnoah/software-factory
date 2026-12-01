@@ -45,6 +45,14 @@ name: Review
 on:
   workflow_call:
     inputs:
+      review-model:
+        description: Model that reviews. It has to find what the implementing model missed.
+        type: string
+        default: claude-opus-5-5
+      fix-model:
+        description: Model that fixes review findings.
+        type: string
+        default: claude-sonnet-5-5
       max-rounds:
         description: Fix rounds for review findings before handing over to a human.
         type: number
@@ -160,6 +168,7 @@ jobs:
           # Read-only: with allowed_bots there is no auto mode, so this list is
           # exactly what Claude may run.
           claude_args: |
+            --model ${{ inputs.review-model }}
             --allowedTools "Read,Glob,Grep,Skill,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh issue view:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["risk","summary","findings","follow_ups"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","area","file","line","message"],"properties":{"severity":{"type":"string","enum":["critical","major","minor"]},"area":{"type":"string","enum":["security","ui-ux","performance","correctness"]},"file":{"type":"string"},"line":{"type":"integer"},"message":{"type":"string"}}}},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
           prompt: |
@@ -317,6 +326,7 @@ jobs:
           plugins: core@software-factory
           show_full_output: ${{ runner.debug == '1' }}
           claude_args: |
+            --model ${{ inputs.fix-model }}
             --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
           prompt: |
             The automatic review of pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, found these problems.

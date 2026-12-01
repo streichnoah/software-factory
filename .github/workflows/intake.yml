@@ -43,6 +43,11 @@ name: Intake
 
 on:
   workflow_call:
+    inputs:
+      model:
+        description: Model that refines ideas. The tickets are the plan for the implementing model, so a strong model pays off here.
+        type: string
+        default: claude-opus-5-5
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
@@ -88,6 +93,7 @@ jobs:
           # Read-only. permission-mode default turns off auto mode, so the
           # allow list is exactly what Claude may run.
           claude_args: |
+            --model ${{ inputs.model }}
             --permission-mode default
             --allowedTools "Read,Glob,Grep,Skill,Bash(gh issue view:*),Bash(gh issue list:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["status","summary","questions","tickets"],"properties":{"status":{"type":"string","enum":["questions","ready","rejected"]},"summary":{"type":"string"},"questions":{"type":"array","items":{"type":"string"}},"tickets":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","title","type","body","acceptance_criteria","depends_on"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"type":{"type":"string","enum":["feature","bugfix","chore"]},"body":{"type":"string"},"acceptance_criteria":{"type":"array","items":{"type":"string"},"minItems":1},"depends_on":{"type":"array","items":{"type":"string"}}}}}}}'
