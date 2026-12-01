@@ -63,11 +63,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-          # checkout v7 stores GITHUB_TOKEN via includeIf.gitdir, which
-          # claude-code-action v1.0.291 does not remove. git then pushed as
-          # github-actions[bot], and the CI run on the pushed commit waited
-          # for manual approval. Without it, git only has the app token.
-          persist-credentials: false
+
+      # Workaround for anthropics/claude-code-action#1721: checkout v7 links
+      # its GITHUB_TOKEN credentials via includeIf.gitdir, but the action only
+      # removes credentials found via include.path. The leftover GITHUB_TOKEN
+      # wins over the app token, pushes count as github-actions[bot] and CI on
+      # them waits for approval. persist-credentials: false is no way out:
+      # the action fetches before setting up its own auth (#1236).
+      # Relinking the file via include.path keeps the fetch working and lets
+      # the action's cleanup find it. Remove once #1721 is fixed.
+      - name: Let claude-code-action remove the checkout credentials
+        run: |
+          git config --local --get-regexp '^includeif\..*\.path$' |
+            while read -r key file; do
+              git config --local --unset-all "$key"
+              git config --local --get-all include.path | grep -qxF "$file" ||
+                git config --local --add include.path "$file"
+            done
+          git config --local --list | grep -i 'include' || true
 
       - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
         with:
