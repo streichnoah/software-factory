@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review a pull request or diff for security, UI/UX, performance and correctness, and rate its risk (low, medium, high) for merging without a human. Use when asked to review a pull request, a branch or a diff, or to assess the risk of a change.
+description: Review a pull request or diff for security, UI/UX, performance and correctness, list every finding that must be fixed in the pull request, separate follow-ups that belong elsewhere, and rate its risk. Use when asked to review a pull request, a branch or a diff, or to assess the risk of a change.
 ---
 
 # Pull request review
@@ -18,6 +18,18 @@ Look for what they cannot see.
    and their callers for context. Do not judge a hunk without its context.
 3. Check each area below. Report only real, specific problems with a file and
    line, not style preferences or generic advice.
+
+The pull request is merged automatically once a review has no findings left;
+the agent fixes every finding in a loop. So:
+
+- A **finding** is something that can and should be fixed **in this pull
+  request**. Every finding blocks the merge until it is fixed, minor ones too.
+- A **follow-up** is a real concern that this pull request cannot or should
+  not fix, e.g. a project-wide gap (no authentication yet), an open decision
+  in CLAUDE.md, or an improvement outside the issue's scope. Follow-ups become
+  separate issues and do not block the merge. Never report the same concern
+  as both.
+- Do not report again what a previous review already accepted as a follow-up.
 
 ## Areas
 
@@ -46,23 +58,29 @@ Look for what they cannot see.
 
 ## Risk
 
-Rate the whole pull request:
+Rate how much damage the change could do if it had a bug the review missed.
+The rating is information for the owner; it does not decide the merge.
 
-- **high**: always when it touches authentication or authorization,
-  database migrations or schema, CI/CD workflows (`.github/`), dependencies
-  (`package.json`, lockfiles), secrets handling, or deletes data. Also high
-  when any finding is `critical`.
-- **medium**: any `major` finding, or behavior changes that tests do not cover well.
-- **low**: small, well-tested changes with only `minor` findings or none.
+- **high**: touches authentication or authorization, database migrations or
+  schema, CI/CD workflows (`.github/`), dependencies (`package.json`,
+  lockfiles), secrets handling, or deletes data.
+- **medium**: changes behavior users rely on, or shared code with many callers.
+- **low**: small, local, well-tested changes.
 
 When unsure between two levels, pick the higher one.
 
 ## Findings
 
 Each finding has:
-- `severity`: `critical` (must not be merged), `major` (should be fixed before merging), `minor` (worth fixing, not blocking)
+- `severity`: how bad it would be to ship: `critical` (data loss, security hole, broken feature), `major` (bug or clear UX/performance problem), `minor` (small flaw). All of them block the merge until fixed.
 - `area`: `security`, `ui-ux`, `performance` or `correctness`
 - `file` and `line` in the new version of the file
 - `message`: what is wrong, why it matters and how to fix it, in one to three sentences
 
 An empty list of findings is a valid result. Do not invent findings to look thorough.
+
+## Follow-ups
+
+Each follow-up has a `title` (an issue title, imperative, e.g. "Add
+authentication to the todo API") and a `body` (what and why, with the file
+that showed the need). Return an empty list if there are none.

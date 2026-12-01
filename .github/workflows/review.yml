@@ -1,13 +1,21 @@
 # Reusable review workflow: when CI passes on a pull request opened by the
 # agent (claude[bot]), Claude reviews it with the core:pr-review skill
-# (security, UI/UX, performance, correctness) and rates its risk.
+# (security, UI/UX, performance, correctness). Findings are fixed in a loop
+# until a review has none left, so only finished pull requests remain.
 #
-# Results:
-#   - a PR comment with the risk and the findings; it ends with the verdict
-#     as JSON in a hidden marker, so later automation (the review gate, M11)
-#     can read it
-#   - a commit status "agent-review": success for risk low, failure for
-#     medium or high, error if the review produced no verdict
+#   CI green -> review -> findings? -> Claude fixes them, pushes -> CI -> review ...
+#                      -> none      -> status agent-review = success (done)
+#
+# Results per reviewed commit:
+#   - a PR comment with risk, findings and follow-ups; it ends with the
+#     verdict as JSON in a hidden marker for later automation (review gate)
+#   - commit status "agent-review": success when there are no findings,
+#     pending while findings are being fixed, failure once a human is needed,
+#     error if the review produced no verdict
+#   - follow-ups (concerns outside the PR) become issues labeled "follow-up"
+#
+# After MAX_ROUNDS fix rounds with findings left, the PR gets the label
+# "needs-human". Rounds are counted from the workflow's own marker comments.
 #
 # Caller example (in the project repository):
 #
@@ -17,7 +25,7 @@
 #       types: [completed]
 #
 #   permissions:
-#     contents: read
+#     contents: write
 #     pull-requests: write
 #     issues: write
 #     statuses: write
@@ -31,20 +39,23 @@
 #       uses: streichnoah/software-factory/.github/workflows/review.yml@main
 #       secrets:
 #         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-#
-# Each commit is reviewed once; a new push gets a new review after its CI.
 
 name: Review
 
 on:
   workflow_call:
+    inputs:
+      max-rounds:
+        description: Fix rounds for review findings before handing over to a human.
+        type: number
+        default: 3
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
         required: true
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
   issues: write
   statuses: write
@@ -52,14 +63,28 @@ permissions:
 
 env:
   STATUS_CONTEXT: agent-review
+  ROUND_MARKER: "<!-- review-fix-round -->"
+
+concurrency:
+  group: review-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
 
 jobs:
   review:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency:
-      group: review-${{ github.event.workflow_run.head_branch }}
-      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      statuses: write
+      id-token: write
+    outputs:
+      pr: ${{ steps.ctx.outputs.pr }}
+      branch: ${{ steps.ctx.outputs.branch }}
+      fix: ${{ steps.publish.outputs.fix }}
+      round: ${{ steps.publish.outputs.round }}
+      findings: ${{ steps.publish.outputs.findings }}
     steps:
       - name: Decide whether to review
         id: ctx
@@ -79,6 +104,9 @@ jobs:
           [[ $(jq -r .state <<<"$pr") == open ]] || stop "PR #$PR is not open."
           [[ $(jq -r .user.login <<<"$pr") == "claude[bot]" ]] || stop "PR #$PR was not opened by the agent."
           [[ $(jq -r .head.sha <<<"$pr") == "$HEAD_SHA" ]] || stop "PR #$PR has newer commits; their CI decides."
+          if jq -e 'any(.labels[]; .name == "needs-human")' <<<"$pr" >/dev/null; then
+            stop "PR #$PR is already handed over to a human."
+          fi
 
           reviewed=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq "[.[] | select(.body | contains(\"<!-- agent-review sha=$HEAD_SHA \"))] | length" |
@@ -88,11 +116,18 @@ jobs:
           gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending \
             -f context="$STATUS_CONTEXT" -f description="Review running" >/dev/null
 
+          # Follow-ups from earlier rounds, so the reviewer does not repeat them.
+          gh issue list -R "$REPO" --label follow-up --state open --limit 100 \
+            --json number,title --jq '.[] | "- #\(.number) \(.title)"' > "$RUNNER_TEMP/follow-ups.md" 2>/dev/null || true
+
           {
             echo "review=true"
             echo "pr=$PR"
             echo "base=$(jq -r .base.ref <<<"$pr")"
             echo "branch=$(jq -r .head.ref <<<"$pr")"
+            echo "known<<EOF_KNOWN"
+            cat "$RUNNER_TEMP/follow-ups.md"
+            echo "EOF_KNOWN"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,7 +161,7 @@ jobs:
           # exactly what Claude may run.
           claude_args: |
             --allowedTools "Read,Glob,Grep,Skill,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh issue view:*)"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["risk","summary","findings"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","area","file","line","message"],"properties":{"severity":{"type":"string","enum":["critical","major","minor"]},"area":{"type":"string","enum":["security","ui-ux","performance","correctness"]},"file":{"type":"string"},"line":{"type":"integer"},"message":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["risk","summary","findings","follow_ups"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","area","file","line","message"],"properties":{"severity":{"type":"string","enum":["critical","major","minor"]},"area":{"type":"string","enum":["security","ui-ux","performance","correctness"]},"file":{"type":"string"},"line":{"type":"integer"},"message":{"type":"string"}}}},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
           prompt: |
             Review pull request #${{ steps.ctx.outputs.pr }} in ${{ github.repository }}.
             The checkout is at the PR's head commit; compare against origin/${{ steps.ctx.outputs.base }} with `git diff origin/${{ steps.ctx.outputs.base }}...HEAD`.
@@ -134,10 +169,14 @@ jobs:
             Always pass --json: without it gh also queries project boards, which this token may not read.
             CI and the SonarQube quality gate already passed.
 
+            Open follow-up issues (already known, do not report them again):
+            ${{ steps.ctx.outputs.known || '- none' }}
+
             Load the core:pr-review skill with the Skill tool and follow it.
-            Do not change any files. Return the risk, a one-paragraph summary and the findings.
+            Do not change any files. Return the risk, a one-paragraph summary, the findings and the follow-ups.
 
       - name: Publish review
+        id: publish
         if: always() && steps.ctx.outputs.review == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,31 +185,147 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MAX: ${{ inputs.max-rounds }}
         run: |
+          status() {
+            gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$1" -f context="$STATUS_CONTEXT" \
+              -f description="$2" -f target_url="$RUN_URL" >/dev/null
+          }
+
           if ! jq -e '.risk' <<<"${RESULT:-null}" >/dev/null 2>&1; then
-            gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=error -f context="$STATUS_CONTEXT" \
-              -f description="Review produced no verdict" -f target_url="$RUN_URL" >/dev/null
+            status error "Review produced no verdict"
             echo "No structured output from the review." >&2
             exit 1
           fi
 
+          # Follow-ups become issues; an open issue with the same title is reused.
+          gh label create follow-up -R "$REPO" --color c5def5 \
+            --description "Found during review, outside the pull request" 2>/dev/null || true
+          follow_ups=""
+          while IFS= read -r item; do
+            [[ -n $item ]] || continue
+            title=$(jq -r .title <<<"$item")
+            number=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" \
+              --json number,title 2>/dev/null |
+              jq -r --arg t "$title" 'map(select(.title == $t)) | .[0].number // empty' || true)
+            if [[ -z $number ]]; then
+              url=$(gh issue create -R "$REPO" --label follow-up --title "$title" \
+                --body "$(jq -r .body <<<"$item")"$'\n\n'"Found while reviewing #$PR.")
+              number=${url##*/}
+            fi
+            follow_ups+="- #$number $title"$'\n'
+          done < <(jq -c '.follow_ups[]?' <<<"$RESULT")
+
           risk=$(jq -r .risk <<<"$RESULT")
           count=$(jq '.findings | length' <<<"$RESULT")
 
-          body=$(jq -r --arg sha "$HEAD_SHA" '
+          body=$(jq -r --arg sha "$HEAD_SHA" --arg fu "$follow_ups" '
             def icon: {"critical":"🔴","major":"🟠","minor":"🟡"}[.] // "";
-            "## Agent review: risk **\(.risk)**\n\n\(.summary)\n\n"
-            + (if (.findings | length) == 0 then "No findings.\n"
+            "## Agent review: \(if (.findings | length) == 0 then "✅ no findings" else "\(.findings | length) finding(s)" end) · risk \(.risk)\n\n\(.summary)\n\n"
+            + (if (.findings | length) == 0 then ""
                else "| | Area | Location | Finding |\n|---|---|---|---|\n"
                  + ([.findings | sort_by({"critical":0,"major":1,"minor":2}[.severity])[]
                      | "| \(.severity | icon) \(.severity) | \(.area) | `\(.file):\(.line)` | \(.message | gsub("\n"; " ") | gsub("\\|"; "\\|")) |"]
-                    | join("\n")) + "\n"
+                    | join("\n")) + "\n\n"
                end)
-            + "\nReviewed commit `\($sha[0:7])`.\n\n<!-- agent-review sha=\($sha) verdict=\(tojson | gsub("--"; "-\\u002d")) -->"
+            + (if $fu == "" then "" else "**Follow-ups** (separate issues, not blocking):\n\($fu)\n" end)
+            + "Reviewed commit `\($sha[0:7])`.\n\n<!-- agent-review sha=\($sha) verdict=\(tojson | gsub("--"; "-\\u002d")) -->"
           ' <<<"$RESULT")
           gh pr comment "$PR" -R "$REPO" --body "$body"
 
-          state=failure
-          [[ $risk == low ]] && state=success
-          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="$STATUS_CONTEXT" \
-            -f description="risk: $risk, $count finding(s)" -f target_url="$RUN_URL" >/dev/null
+          if (( count == 0 )); then
+            status success "No findings (risk: $risk)"
+            echo "fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          rounds=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq "[.[] | select(.body | contains(\"$ROUND_MARKER\"))] | length" |
+            awk '{s += $1} END {print s + 0}')
+
+          if (( rounds >= MAX )); then
+            gh label create needs-human -R "$REPO" --color d93f0b \
+              --description "Automation gave up, a human has to look" 2>/dev/null || true
+            gh pr edit "$PR" -R "$REPO" --add-label needs-human
+            gh pr comment "$PR" -R "$REPO" --body "The review still has $count finding(s) after $rounds automatic fix rounds. Handing over to a human: label \`needs-human\`."
+            status failure "$count finding(s) left after $rounds rounds, needs a human"
+            echo "fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          round=$((rounds + 1))
+          gh pr comment "$PR" -R "$REPO" --body "$ROUND_MARKER
+          Fixing $count review finding(s), round $round of $MAX."
+          status pending "Fixing $count finding(s), round $round of $MAX"
+          {
+            echo "fix=true"
+            echo "round=$round"
+            echo "findings<<EOF_FINDINGS"
+            jq -r '.findings[] | "- [\(.severity)] \(.file):\(.line) (\(.area)): \(.message)"' <<<"$RESULT"
+            echo "EOF_FINDINGS"
+          } >> "$GITHUB_OUTPUT"
+
+  fix:
+    needs: review
+    if: needs.review.outputs.fix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.review.outputs.branch }}
+
+      - name: Stop if the branch moved on
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          [[ $(git rev-parse HEAD) == "$HEAD_SHA" ]] || {
+            echo "::error::Branch has new commits since the review; their CI and review decide."
+            exit 1
+          }
+
+      # Same workaround as in agent.yml (anthropics/claude-code-action#1721).
+      - name: Let claude-code-action remove the checkout credentials
+        run: |
+          git config --local --get-regexp '^includeif\..*\.path$' |
+            while read -r key file; do
+              git config --local --unset-all "$key"
+              git config --local --get-all include.path | grep -qxF "$file" ||
+                git config --local --add include.path "$file"
+            done
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: hashFiles('package.json') != ''
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: hashFiles('package.json') != ''
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: hashFiles('package.json') != ''
+        run: pnpm install --frozen-lockfile
+
+      - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: claude
+          plugin_marketplaces: https://github.com/streichnoah/software-factory.git
+          plugins: core@software-factory
+          show_full_output: ${{ runner.debug == '1' }}
+          claude_args: |
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+          prompt: |
+            The automatic review of pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, found these problems.
+            This is fix round ${{ needs.review.outputs.round }} of ${{ inputs.max-rounds }}; the pull request is only merged once a review finds nothing.
+
+            ${{ needs.review.outputs.findings }}
+
+            Fix every finding, minor ones included, in the way the finding describes or a better one.
+            Stay within the pull request's scope; do not weaken tests, lint rules or the quality gate.
+            If the project has a package.json, run pnpm lint, pnpm typecheck and pnpm test:coverage until they pass.
+            Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one (read it with `gh pr view ${{ needs.review.outputs.pr }} --json body`).
+            Then push with: git push origin HEAD
