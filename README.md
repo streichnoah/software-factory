@@ -8,7 +8,7 @@ GitHub workflows I use across my projects.
 
 | Plugin | Description |
 |---|---|
-| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description). Hook: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`. |
+| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
 
 ## Stacks
 
