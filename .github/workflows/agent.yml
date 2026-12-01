@@ -1,0 +1,75 @@
+# Reusable agent workflow: Claude Code implements labeled issues and opens a PR.
+#
+# Trigger rules (checked by claude-code-action itself):
+#   - issue gets the label "claude"
+#   - comment containing "@claude" on an issue or PR
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     issues:
+#       types: [labeled]
+#     issue_comment:
+#       types: [created]
+#
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     issues: write
+#     id-token: write
+#
+#   jobs:
+#     agent:
+#       uses: streichnoah/software-factory/.github/workflows/agent.yml@main
+#       secrets:
+#         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#
+# Prerequisites per project:
+#   - Claude GitHub App installed on the repository (https://github.com/apps/claude).
+#     Its token makes the agent's PR trigger CI; GITHUB_TOKEN would not.
+#   - Secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`).
+#   - Label "claude"; label "bug" for bug fixes (branch prefix bugfix/).
+#
+# Branch names follow Conventional Branch: bugfix/ for issues labeled "bug",
+# otherwise feature/, e.g. feature/issue-12-add-a-delete-endpoint-for.
+#
+# Actions are pinned to commit SHAs: this job holds write access and the
+# OAuth token, so a moved tag must not change what runs. Bump deliberately.
+
+name: Agent
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: OAuth token of the Claude subscription (claude setup-token).
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # One run per issue/PR at a time; a second trigger waits instead of racing.
+    concurrency:
+      group: agent-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          label_trigger: claude
+          branch_prefix: ${{ contains(github.event.issue.labels.*.name, 'bug') && 'bugfix/' || 'feature/' }}
+          branch_name_template: "{{prefix}}issue-{{entityNumber}}-{{description}}"
+          plugin_marketplaces: https://github.com/streichnoah/software-factory.git
+          plugins: core@software-factory
+          claude_args: --allowedTools "Bash(gh pr create:*)"
