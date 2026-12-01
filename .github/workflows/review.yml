@@ -17,6 +17,15 @@
 # After MAX_ROUNDS fix rounds with findings left, the PR gets the label
 # "needs-human". Rounds are counted from the workflow's own marker comments.
 #
+# Auto-merge (M11): a PR whose CI is green and whose review has no findings
+# is squash-merged with the factory GitHub App's token, so the merge starts
+# CI on main and frees queued issues (dispatch.yml). It goes to a human
+# instead (label "needs-human", comment with the reason) when it changes
+# guard rails or secrets: .github/, .claude/, .env files, keys, files with
+# "secret" in the path. This is a fixed path rule, not the model's call; the
+# app also lacks the workflows permission, so GitHub itself refuses to merge
+# workflow changes.
+#
 # Caller example (in the project repository):
 #
 #   on:
@@ -39,6 +48,10 @@
 #       uses: streichnoah/software-factory/.github/workflows/review.yml@main
 #       secrets:
 #         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#         FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+#
+# Prerequisites for auto-merge: repository variable FACTORY_APP_CLIENT_ID and
+# the factory app installed on the repository.
 
 name: Review
 
@@ -57,9 +70,16 @@ on:
         description: Fix rounds for review findings before handing over to a human.
         type: number
         default: 3
+      auto-merge:
+        description: Merge PRs with green CI and no findings, unless a human-only path changed.
+        type: boolean
+        default: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
+        required: true
+      FACTORY_APP_PRIVATE_KEY:
+        description: Private key of the factory GitHub App (merges with its token).
         required: true
 
 permissions:
@@ -91,6 +111,7 @@ jobs:
       pr: ${{ steps.ctx.outputs.pr }}
       branch: ${{ steps.ctx.outputs.branch }}
       fix: ${{ steps.publish.outputs.fix }}
+      clean: ${{ steps.publish.outputs.clean }}
       round: ${{ steps.publish.outputs.round }}
       findings: ${{ steps.publish.outputs.findings }}
     steps:
@@ -244,7 +265,7 @@ jobs:
 
           if (( count == 0 )); then
             status success "No findings (risk: $risk)"
-            echo "fix=false" >> "$GITHUB_OUTPUT"
+            printf 'fix=false\nclean=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -339,3 +360,61 @@ jobs:
             If the project has a package.json, run pnpm lint, pnpm typecheck and pnpm test:coverage until they pass.
             Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one (read it with `gh pr view ${{ needs.review.outputs.pr }} --json body`).
             Then push with: git push origin HEAD
+
+  merge:
+    needs: review
+    if: needs.review.outputs.clean == 'true' && inputs.auto-merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+      - name: Merge or hand over
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.review.outputs.pr }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          handover() {
+            gh label create needs-human -R "$REPO" --color d93f0b \
+              --description "Automation gave up, a human has to look" 2>/dev/null || true
+            gh pr edit "$PR" -R "$REPO" --add-label needs-human
+            gh pr comment "$PR" -R "$REPO" --body "$1"
+            echo "$1"
+            exit 0
+          }
+
+          # This job runs because CI succeeded for HEAD_SHA (the workflow_run
+          # trigger) and the review of HEAD_SHA has no findings. Re-check what
+          # may have changed since.
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          [[ $(jq -r .state <<<"$pr") == open ]] || { echo "PR #$PR is not open."; exit 0; }
+          [[ $(jq -r .head.sha <<<"$pr") == "$HEAD_SHA" ]] || { echo "PR #$PR has newer commits."; exit 0; }
+          if jq -e 'any(.labels[]; .name == "needs-human")' <<<"$pr" >/dev/null; then
+            echo "PR #$PR is handed over to a human."; exit 0
+          fi
+
+          # Human-only paths: guard rails (workflows, agent settings) and secrets.
+          sensitive=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' |
+            grep -Ei '^\.github/|^\.claude/|(^|/)\.env|\.(pem|key|p12|pfx)$|secret' || true)
+          if [[ -n $sensitive ]]; then
+            # shellcheck disable=SC2016 # backticks are Markdown, not a command
+            handover "Ready to merge: CI is green and the review has no findings. It changes files that always need the owner's review, so it was not merged automatically:
+          $(sed 's/^/- `/; s/$/`/' <<<"$sensitive")"
+          fi
+
+          if ! out=$(gh pr merge "$PR" -R "$REPO" --squash --delete-branch --match-head-commit "$HEAD_SHA" 2>&1); then
+            handover "Automatic merge failed, a human has to look:
+          \`\`\`
+          $out
+          \`\`\`"
+          fi
+          echo "Merged PR #$PR."

@@ -37,7 +37,7 @@ have to be built once per stack and agents work with known conventions.
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
-| `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`. Findings are fixed in a loop until a review has none (max. 3 rounds, then `needs-human`); follow-ups outside the PR become issues. Commit status `agent-review` is green only with zero findings |
+| `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`. Findings are fixed in a loop until a review has none (max. 3 rounds, then `needs-human`); follow-ups outside the PR become issues. With zero findings the PR is squash-merged by the factory app, unless it changes `.github/`, `.claude/` or secrets, which always go to the owner |
 | `intake.yml` | Every project (included in the template) | Refines an issue labeled `idea` with `core:issue-intake`: clarifying questions as comments, then one or more issues with acceptance criteria as sub-issues of the idea, with "blocked by" dependencies. Free tickets get `claude`, blocked ones `queued` |
 | `dispatch.yml` | Every project (included in the template) | When an issue closes, starts every `queued` issue whose blockers are all closed (label `claude`) |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
@@ -72,7 +72,7 @@ installs the plugins and lets Claude scaffold the project. Finally it
 creates the labels `idea`, `claude` and `queued`, offers to set the secret
 `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for the agent.
 
-Intake and dispatch use a GitHub App of your own (the "factory app",
+Intake, dispatch and auto-merge use a GitHub App of your own (the "factory app",
 permissions: contents, issues and pull requests read/write, no webhook),
 because labels set with `GITHUB_TOKEN` do not start other workflows. The
 script sets its client ID as variable `FACTORY_APP_CLIENT_ID` and its key
