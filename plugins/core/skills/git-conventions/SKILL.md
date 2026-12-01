@@ -1,6 +1,6 @@
 ---
 name: git-conventions
-description: Commit message, branch naming and pull request title conventions (Conventional Commits 1.0.0, Conventional Branch 1.1.0). Use when creating a commit, writing or reviewing a commit message, creating or naming a git branch, or writing a pull request title.
+description: Commit message, branch naming and pull request title conventions (Conventional Commits 1.0.0, Conventional Branch 1.1.0). Use when creating a commit, writing or reviewing a commit message, creating or naming a git branch, or opening a pull request (title and description).
 ---
 
 # Git conventions
@@ -25,7 +25,7 @@ Format:
 - `description`: imperative mood ("add", not "added"/"adds"), starts lowercase, no trailing period. Whole header line max 72 characters.
 - `body` (optional): explain WHAT changed and WHY, not how. Separate from the header with one blank line. Wrap at 72 characters.
 - Breaking change: add `!` before the colon AND a footer `BREAKING CHANGE: <what breaks and how to migrate>`.
-- Issue reference: if the work belongs to a GitHub issue, add a footer `Closes #<number>`.
+- Issue reference: if the commit belongs to a GitHub issue, add a footer `Refs #<number>`. Do not put `Closes` in commits; closing the issue is the pull request's job (see below).
 - Keep trailers added by tooling (e.g. `Co-Authored-By:`) at the very end.
 - One logical change per commit. If the description needs "and", split the commit.
 
@@ -41,7 +41,7 @@ fix: prevent crash when config file is empty
 The parser returned nil for empty files and the caller
 dereferenced it without a check.
 
-Closes #42
+Refs #42
 ```
 ```
 refactor(api)!: rename /users endpoint to /accounts
@@ -71,6 +71,7 @@ Format: `<type>/<description>`
 - If a GitHub issue exists, start the description with `issue-<number>-`.
 - Short: 2 to 5 words after the issue number.
 - Never commit directly to `main`. Always work on a branch.
+- If you were started on a branch that already exists (e.g. created by automation), keep working on it; do not create or rename branches.
 
 ### Examples
 
@@ -78,6 +79,34 @@ Good: `feature/issue-12-password-reset`, `bugfix/empty-config-crash`, `hotfix/is
 
 Bad: `Feature/Password-Reset` (uppercase), `fix/empty_config` (alias + underscore), `feature/new--login` (double hyphen), `my-branch` (no type), `feature/implement-the-new-password-reset-flow-for-users` (too long)
 
-## Pull request titles
+## Pull requests
 
-Use the same format as a commit header (`<type>(<scope>): <description>`), because the PR title becomes the commit message when squash-merging.
+When the work for an issue is done, push the branch and open a pull request against the default branch yourself. Do not just post a link to create one.
+
+```sh
+gh pr create --base main --title "<type>(<scope>): <description>" --body "<body>"
+```
+
+- Title: same format as a commit header, because it becomes the commit message when squash-merging.
+- Body, in this order:
+  1. `## Summary`: what changed and why, 1 to 5 bullet points.
+  2. `## Testing`: how it was verified, or what still needs verification.
+  3. `Closes #<number>` on its own line, if the PR resolves an issue. Use `Refs #<number>` instead if it only does part of the work.
+- One PR per issue. If a PR for the branch already exists, push to it instead of opening another.
+- Never merge, approve or close pull requests. Merging is decided outside the agent.
+
+### Example
+
+Title: `feat(api): add delete endpoint for todos`
+
+Body:
+```
+## Summary
+- Add DELETE /api/todos/[id] returning 204, or 404 for unknown ids
+- Remove the todo from the list after deletion in the UI
+
+## Testing
+- Unit tests for the route handler (found, not found)
+
+Closes #12
+```
