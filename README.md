@@ -36,6 +36,7 @@ have to be built once per stack and agents work with known conventions.
 |---|---|---|
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
+| `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
 Call it from the project's `.github/workflows/ci.yml`:
 
@@ -63,7 +64,14 @@ Run from the directory the project should be cloned into:
 It asks for name, description, stack and visibility (or takes them as
 options, see `--help`), creates the repository from
 [project-template](https://github.com/streichnoah/project-template),
-installs the plugins and lets Claude scaffold the project.
+installs the plugins and lets Claude scaffold the project. Finally it
+creates the label `claude` and offers to set the secret
+`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for the agent.
+
+The agent also needs the [Claude GitHub App](https://github.com/apps/claude)
+on the repository. Its token is what makes the agent's pull requests and
+pushes trigger CI; the script cannot check this, so add the repository to
+the app installation yourself (or give the app access to all repositories).
 
 ### Install on your machine
 

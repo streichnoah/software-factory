@@ -367,8 +367,34 @@ branch_protection() {
 }
 
 issue_automation() {
-  step "Issue automation (label, secret)"
-  skip "planned in milestone M6"
+  step "Issue automation (label, secret, app)"
+  local repo="$OWNER/$NAME"
+
+  # The agent workflow reacts to this label; "bug" selects the bugfix/ prefix
+  # and is one of GitHub's default labels, so only "claude" is created here.
+  if gh label list -R "$repo" --json name --jq '.[].name' | grep -qxF claude; then
+    skip "label 'claude' exists"
+  else
+    gh label create claude -R "$repo" --color 7057ff \
+      --description "Implement with the Claude agent" >/dev/null
+    ok "label 'claude'"
+  fi
+
+  # The token is typed into gh's hidden prompt, never passed through this script.
+  if gh secret list -R "$repo" --json name --jq '.[].name' | grep -qxF CLAUDE_CODE_OAUTH_TOKEN; then
+    skip "secret CLAUDE_CODE_OAUTH_TOKEN exists"
+  elif interactive && confirm "Set secret CLAUDE_CODE_OAUTH_TOKEN now? (token from 'claude setup-token')" y; then
+    gh secret set CLAUDE_CODE_OAUTH_TOKEN -R "$repo"
+    ok "secret CLAUDE_CODE_OAUTH_TOKEN"
+  else
+    warn "secret CLAUDE_CODE_OAUTH_TOKEN missing, the agent cannot run. Set it with:"
+    detail "gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo"
+  fi
+
+  # A user token cannot see app installations, so this is only a reminder.
+  # Without the app, agent PRs and pushes would not trigger CI.
+  warn "make sure the Claude GitHub App can access $repo:"
+  detail "https://github.com/apps/claude/installations/new"
 }
 
 summary() {
