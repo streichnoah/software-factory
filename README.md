@@ -8,7 +8,7 @@ GitHub workflows I use across my projects.
 
 | Plugin | Description |
 |---|---|
-| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
+| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review with a risk rating). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
 
 ## Stacks
 
@@ -37,6 +37,7 @@ have to be built once per stack and agents work with known conventions.
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
+| `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`: PR comment with risk and findings (verdict as JSON for the review gate) and commit status `agent-review` |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
 Call it from the project's `.github/workflows/ci.yml`:
