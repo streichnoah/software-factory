@@ -40,6 +40,13 @@ name: Agent
 
 on:
   workflow_call:
+    inputs:
+      allowed-bots:
+        description: >-
+          Bots that may start the agent, comma-separated. The factory app labels
+          issues from intake and dispatch, so it has to be allowed.
+        type: string
+        default: streichnoah-factory-bot
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
@@ -97,17 +104,21 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           label_trigger: claude
+          allowed_bots: ${{ inputs.allowed-bots }}
           branch_prefix: ${{ contains(github.event.issue.labels.*.name, 'bug') && 'bugfix/' || 'feature/' }}
           branch_name_template: "{{prefix}}issue-{{entityNumber}}-{{description}}"
           plugin_marketplaces: https://github.com/streichnoah/software-factory.git
           plugins: core@software-factory
+          # With allowed_bots the action does not use auto mode, so the allow
+          # list must name everything the agent needs (the action adds its own
+          # git commit/push tools).
           # The action's built-in prompt brings its own commit and PR rules
           # and asks for a "Create a PR" link. The appended system prompt
           # overrides that: the agent must load the git-conventions skill
           # (it did not do so on its own) and open the PR itself.
           claude_args: |
-            --allowedTools "Skill,Bash(gh pr create:*)"
-            --append-system-prompt "Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
+            --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
+            --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
           # Claude's messages are hidden by default because tool output may
           # contain secrets. Re-running a job with debug logging
           # (gh run rerun <id> --debug) shows them, e.g. to see API errors.

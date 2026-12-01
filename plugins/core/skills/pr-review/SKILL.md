@@ -13,7 +13,9 @@ Look for what they cannot see.
 ## How to review
 
 1. Read the pull request title and description, and the issue it closes.
-   The change must do what the issue asks, and nothing unrelated.
+   The change must do what the issue asks, and nothing unrelated. If the
+   issue has a list of acceptance criteria, check each one against the code
+   and the tests; every criterion that is not met is a finding.
 2. Read the full diff (`git diff <base>...HEAD`), then open the changed files
    and their callers for context. Do not judge a hunk without its context.
 3. Check each area below. Report only real, specific problems with a file and

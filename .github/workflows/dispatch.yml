@@ -1,0 +1,68 @@
+# Reusable dispatch workflow: when an issue is closed, every issue labeled
+# "queued" whose "blocked by" issues are all closed gets the label "claude",
+# which starts the agent. No Claude session is involved.
+#
+# Labels are set with the factory GitHub App's token: labels set with
+# GITHUB_TOKEN would not start the agent workflow.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     issues:
+#       types: [closed]
+#
+#   permissions:
+#     issues: read
+#
+#   jobs:
+#     dispatch:
+#       uses: streichnoah/software-factory/.github/workflows/dispatch.yml@main
+#       secrets:
+#         FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+#
+# Prerequisites: repository variable FACTORY_APP_CLIENT_ID, secret
+# FACTORY_APP_PRIVATE_KEY, and the factory app installed on the repository.
+
+name: Dispatch
+
+on:
+  workflow_call:
+    secrets:
+      FACTORY_APP_PRIVATE_KEY:
+        description: Private key of the factory GitHub App.
+        required: true
+
+permissions:
+  issues: read
+
+concurrency:
+  group: dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+      - name: Start unblocked issues
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh issue list -R "$REPO" --label queued --state open --limit 200 --json number --jq '.[].number' |
+            while read -r n; do
+              open=$(gh api "repos/$REPO/issues/$n/dependencies/blocked_by" --paginate \
+                --jq '[.[] | select(.state == "open")] | length' | awk '{s += $1} END {print s + 0}')
+              if (( open == 0 )); then
+                gh issue edit "$n" -R "$REPO" --remove-label queued --add-label claude
+                echo "#$n started"
+              else
+                echo "#$n still blocked by $open issue(s)"
+              fi
+            done

@@ -8,7 +8,7 @@ GitHub workflows I use across my projects.
 
 | Plugin | Description |
 |---|---|
-| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review: blocking findings, non-blocking follow-ups, risk rating). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
+| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review: blocking findings, non-blocking follow-ups, risk rating), `issue-intake` (turns an idea into issues with acceptance criteria and dependencies). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
 
 ## Stacks
 
@@ -38,6 +38,8 @@ have to be built once per stack and agents work with known conventions.
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
 | `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`. Findings are fixed in a loop until a review has none (max. 3 rounds, then `needs-human`); follow-ups outside the PR become issues. Commit status `agent-review` is green only with zero findings |
+| `intake.yml` | Every project (included in the template) | Refines an issue labeled `idea` with `core:issue-intake`: clarifying questions as comments, then one or more issues with acceptance criteria as sub-issues of the idea, with "blocked by" dependencies. Free tickets get `claude`, blocked ones `queued` |
+| `dispatch.yml` | Every project (included in the template) | When an issue closes, starts every `queued` issue whose blockers are all closed (label `claude`) |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
 Call it from the project's `.github/workflows/ci.yml`:
@@ -67,13 +69,19 @@ It asks for name, description, stack and visibility (or takes them as
 options, see `--help`), creates the repository from
 [project-template](https://github.com/streichnoah/project-template),
 installs the plugins and lets Claude scaffold the project. Finally it
-creates the label `claude` and offers to set the secret
+creates the labels `idea`, `claude` and `queued`, offers to set the secret
 `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for the agent.
+
+Intake and dispatch use a GitHub App of your own (the "factory app",
+permissions: contents, issues and pull requests read/write, no webhook),
+because labels set with `GITHUB_TOKEN` do not start other workflows. The
+script sets its client ID as variable `FACTORY_APP_CLIENT_ID` and its key
+from `~/.config/factory/factory-bot.pem` as secret `FACTORY_APP_PRIVATE_KEY`.
 
 The agent also needs the [Claude GitHub App](https://github.com/apps/claude)
 on the repository. Its token is what makes the agent's pull requests and
-pushes trigger CI; the script cannot check this, so add the repository to
-the app installation yourself (or give the app access to all repositories).
+pushes trigger CI. The script cannot check app installations, so add the
+repository to both apps yourself (or give them access to all repositories).
 
 ### Install on your machine
 

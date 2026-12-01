@@ -1,0 +1,178 @@
+# Reusable intake workflow: turns an idea (issue labeled "idea") into
+# implementation-ready issues with acceptance criteria, using the
+# core:issue-intake skill.
+#
+#   idea issue -> Claude asks questions (comment) -> owner answers -> ...
+#              -> tickets: created as sub-issues of the idea, with "blocked by"
+#                 dependencies; free ones get "claude" (implementation starts),
+#                 blocked ones get "queued" (dispatch.yml frees them later)
+#
+# Claude only returns a structured result and never writes to GitHub itself.
+# A fixed step creates the issues with the factory GitHub App's token: labels
+# set with GITHUB_TOKEN would not start the agent workflow.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     issues:
+#       types: [labeled]
+#     issue_comment:
+#       types: [created]
+#
+#   permissions:
+#     contents: read
+#     issues: write
+#     id-token: write
+#
+#   jobs:
+#     intake:
+#       if: >-
+#         (github.event_name == 'issues' && github.event.label.name == 'idea') ||
+#         (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+#          contains(github.event.issue.labels.*.name, 'idea') &&
+#          github.event.comment.user.type != 'Bot')
+#       uses: streichnoah/software-factory/.github/workflows/intake.yml@main
+#       secrets:
+#         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#         FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+#
+# Prerequisites: repository variable FACTORY_APP_CLIENT_ID, secret
+# FACTORY_APP_PRIVATE_KEY, and the factory app installed on the repository.
+
+name: Intake
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: OAuth token of the Claude subscription (claude setup-token).
+        required: true
+      FACTORY_APP_PRIVATE_KEY:
+        description: Private key of the factory GitHub App.
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: intake-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      # Same workaround as in agent.yml (anthropics/claude-code-action#1721).
+      - name: Let claude-code-action remove the checkout credentials
+        run: |
+          git config --local --get-regexp '^includeif\..*\.path$' |
+            while read -r key file; do
+              git config --local --unset-all "$key"
+              git config --local --get-all include.path | grep -qxF "$file" ||
+                git config --local --add include.path "$file"
+            done
+
+      - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        id: claude
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: https://github.com/streichnoah/software-factory.git
+          plugins: core@software-factory
+          show_full_output: ${{ runner.debug == '1' }}
+          # Read-only. permission-mode default turns off auto mode, so the
+          # allow list is exactly what Claude may run.
+          claude_args: |
+            --permission-mode default
+            --allowedTools "Read,Glob,Grep,Skill,Bash(gh issue view:*),Bash(gh issue list:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["status","summary","questions","tickets"],"properties":{"status":{"type":"string","enum":["questions","ready","rejected"]},"summary":{"type":"string"},"questions":{"type":"array","items":{"type":"string"}},"tickets":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","title","type","body","acceptance_criteria","depends_on"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"type":{"type":"string","enum":["feature","bugfix","chore"]},"body":{"type":"string"},"acceptance_criteria":{"type":"array","items":{"type":"string"},"minItems":1},"depends_on":{"type":"array","items":{"type":"string"}}}}}}}'
+          prompt: |
+            Refine idea #${{ github.event.issue.number }} in ${{ github.repository }} into implementation-ready issues.
+            Read it with all comments: `gh issue view ${{ github.event.issue.number }} --json title,body,comments`.
+            Comments by bots (login ending in [bot]) are your earlier questions; the others are the owner's answers.
+            Check open issues with `gh issue list --state open --json number,title` to avoid duplicates.
+
+            Load the core:issue-intake skill with the Skill tool and follow it.
+            Do not change any files.
+            Return status "questions" with the questions, "ready" with the tickets (each with a short unique key; depends_on lists keys of other tickets in this result), or "rejected" with the reason in the summary.
+
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+      - name: Publish result
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          IDEA: ${{ github.event.issue.number }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          jq -e '.status' <<<"${RESULT:-null}" >/dev/null 2>&1 || {
+            gh issue comment "$IDEA" -R "$REPO" --body "Intake failed to produce a result. Re-run the workflow or comment again."
+            exit 1
+          }
+          status=$(jq -r .status <<<"$RESULT")
+          summary=$(jq -r .summary <<<"$RESULT")
+
+          case $status in
+            questions)
+              body=$(jq -r '"<!-- intake-questions -->\n\(.summary)\n\n" + ([.questions | to_entries[] | "\(.key + 1). \(.value)"] | join("\n")) + "\n\nAnswer in a comment (\"all defaults\" is fine). Intake continues automatically."' <<<"$RESULT")
+              gh issue comment "$IDEA" -R "$REPO" --body "$body"
+              exit 0
+              ;;
+            rejected)
+              gh issue comment "$IDEA" -R "$REPO" --body "Not turned into issues: $summary"
+              gh issue edit "$IDEA" -R "$REPO" --remove-label idea
+              exit 0
+              ;;
+          esac
+
+          for label in "queued:fbca04:Waiting for blocking issues" "claude:7057ff:Implement with the Claude agent"; do
+            IFS=: read -r name color desc <<<"$label"
+            gh label create "$name" -R "$REPO" --color "$color" --description "$desc" 2>/dev/null || true
+          done
+
+          declare -A number id
+          # 1. Create all tickets as sub-issues of the idea, unlabeled for now.
+          while IFS= read -r t; do
+            key=$(jq -r .key <<<"$t")
+            labels=()
+            [[ $(jq -r .type <<<"$t") == bugfix ]] && labels=(--label bug)
+            body=$(jq -r --arg idea "$IDEA" '"\(.body)\n\n## Acceptance criteria\n\n" + ([.acceptance_criteria[] | "- [ ] \(.)"] | join("\n")) + "\n\nPart of #\($idea)."' <<<"$t")
+            url=$(gh issue create -R "$REPO" --title "$(jq -r .title <<<"$t")" --body "$body" "${labels[@]}")
+            number[$key]=${url##*/}
+            id[$key]=$(gh api "repos/$REPO/issues/${number[$key]}" --jq .id)
+            gh api -X POST "repos/$REPO/issues/$IDEA/sub_issues" -F sub_issue_id="${id[$key]}" >/dev/null
+          done < <(jq -c '.tickets[]' <<<"$RESULT")
+
+          # 2. Dependencies, then labels: free tickets start, blocked ones wait.
+          list=""
+          while IFS= read -r t; do
+            key=$(jq -r .key <<<"$t")
+            deps=$(jq -r '.depends_on[]' <<<"$t")
+            blocked=""
+            for dep in $deps; do
+              [[ -n ${id[$dep]:-} ]] || continue
+              gh api -X POST "repos/$REPO/issues/${number[$key]}/dependencies/blocked_by" \
+                -F issue_id="${id[$dep]}" >/dev/null
+              blocked+=" #${number[$dep]}"
+            done
+            if [[ -n $blocked ]]; then
+              gh issue edit "${number[$key]}" -R "$REPO" --add-label queued
+              list+="- #${number[$key]} $(jq -r .title <<<"$t") (waits for$blocked)"$'\n'
+            else
+              gh issue edit "${number[$key]}" -R "$REPO" --add-label claude
+              list+="- #${number[$key]} $(jq -r .title <<<"$t") (started)"$'\n'
+            fi
+          done < <(jq -c '.tickets[]' <<<"$RESULT")
+
+          gh issue comment "$IDEA" -R "$REPO" --body "$summary"$'\n\n'"Refined into:"$'\n'"$list"
+          gh issue edit "$IDEA" -R "$REPO" --remove-label idea
+          gh issue close "$IDEA" -R "$REPO" --reason completed

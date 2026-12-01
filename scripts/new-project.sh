@@ -11,6 +11,11 @@ set -Eeuo pipefail
 TEMPLATE_REPO="${FACTORY_TEMPLATE_REPO:-streichnoah/project-template}"
 MARKETPLACE_NAME="${FACTORY_MARKETPLACE_NAME:-software-factory}"
 MARKETPLACE_REPO="${FACTORY_MARKETPLACE_REPO:-streichnoah/software-factory}"
+# Factory GitHub App: labels set by its token start other workflows.
+# The client ID is public; the private key never leaves the local file.
+APP_CLIENT_ID="${FACTORY_APP_CLIENT_ID:-Iv23liaYpnmuwBN3Q3K0}"
+APP_KEY_FILE="${FACTORY_APP_KEY_FILE:-$HOME/.config/factory/factory-bot.pem}"
+APP_SLUG="${FACTORY_APP_SLUG:-streichnoah-factory-bot}"
 
 NAME=""
 DESCRIPTION=""
@@ -81,6 +86,9 @@ Environment:
   FACTORY_TEMPLATE_REPO     template repository  (default: $TEMPLATE_REPO)
   FACTORY_MARKETPLACE_NAME  marketplace name     (default: $MARKETPLACE_NAME)
   FACTORY_MARKETPLACE_REPO  marketplace repo     (default: $MARKETPLACE_REPO)
+  FACTORY_APP_CLIENT_ID     factory app client ID (default: $APP_CLIENT_ID)
+  FACTORY_APP_KEY_FILE      factory app key file  (default: $APP_KEY_FILE)
+  FACTORY_APP_SLUG          factory app name      (default: $APP_SLUG)
   NO_COLOR                  disable colored output
 EOF
 }
@@ -367,21 +375,28 @@ branch_protection() {
 }
 
 issue_automation() {
-  step "Issue automation (label, secret, app)"
-  local repo="$OWNER/$NAME"
+  step "Issue automation (labels, secrets, apps)"
+  local repo="$OWNER/$NAME" label name color desc
 
-  # The agent workflow reacts to this label; "bug" selects the bugfix/ prefix
-  # and is one of GitHub's default labels, so only "claude" is created here.
-  if gh label list -R "$repo" --json name --jq '.[].name' | grep -qxF claude; then
-    skip "label 'claude' exists"
-  else
-    gh label create claude -R "$repo" --color 7057ff \
-      --description "Implement with the Claude agent" >/dev/null
-    ok "label 'claude'"
-  fi
+  # idea: intake input; claude: start the agent; queued: waits for blockers.
+  # "bug" (bugfix/ prefix) is one of GitHub's default labels.
+  for label in "idea|0e8a16|Idea to refine into issues" \
+               "claude|7057ff|Implement with the Claude agent" \
+               "queued|fbca04|Waiting for blocking issues"; do
+    IFS='|' read -r name color desc <<<"$label"
+    if gh label list -R "$repo" --json name --jq '.[].name' | grep -qxF "$name"; then
+      skip "label '$name' exists"
+    else
+      gh label create "$name" -R "$repo" --color "$color" --description "$desc" >/dev/null
+      ok "label '$name'"
+    fi
+  done
+
+  local secrets
+  secrets=$(gh secret list -R "$repo" --json name --jq '.[].name')
 
   # The token is typed into gh's hidden prompt, never passed through this script.
-  if gh secret list -R "$repo" --json name --jq '.[].name' | grep -qxF CLAUDE_CODE_OAUTH_TOKEN; then
+  if grep -qxF CLAUDE_CODE_OAUTH_TOKEN <<<"$secrets"; then
     skip "secret CLAUDE_CODE_OAUTH_TOKEN exists"
   elif interactive && confirm "Set secret CLAUDE_CODE_OAUTH_TOKEN now? (token from 'claude setup-token')" y; then
     gh secret set CLAUDE_CODE_OAUTH_TOKEN -R "$repo"
@@ -391,10 +406,27 @@ issue_automation() {
     detail "gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo"
   fi
 
-  # A user token cannot see app installations, so this is only a reminder.
-  # Without the app, agent PRs and pushes would not trigger CI.
-  warn "make sure the Claude GitHub App can access $repo:"
-  detail "https://github.com/apps/claude/installations/new"
+  if gh variable list -R "$repo" --json name --jq '.[].name' | grep -qxF FACTORY_APP_CLIENT_ID; then
+    skip "variable FACTORY_APP_CLIENT_ID exists"
+  else
+    gh variable set FACTORY_APP_CLIENT_ID -R "$repo" --body "$APP_CLIENT_ID"
+    ok "variable FACTORY_APP_CLIENT_ID"
+  fi
+
+  if grep -qxF FACTORY_APP_PRIVATE_KEY <<<"$secrets"; then
+    skip "secret FACTORY_APP_PRIVATE_KEY exists"
+  elif [[ -r $APP_KEY_FILE ]]; then
+    gh secret set FACTORY_APP_PRIVATE_KEY -R "$repo" <"$APP_KEY_FILE"
+    ok "secret FACTORY_APP_PRIVATE_KEY from $APP_KEY_FILE"
+  else
+    warn "factory app key not found at $APP_KEY_FILE, intake and dispatch cannot run. Set it with:"
+    detail "gh secret set FACTORY_APP_PRIVATE_KEY -R $repo < /path/to/key.pem"
+  fi
+
+  # A user token cannot see app installations, so these are only reminders.
+  warn "add $repo to both GitHub App installations:"
+  detail "Claude (agent PRs trigger CI):     https://github.com/apps/claude/installations/new"
+  detail "$APP_SLUG (intake, dispatch): https://github.com/apps/$APP_SLUG/installations/new"
 }
 
 summary() {
