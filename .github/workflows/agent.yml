@@ -77,12 +77,13 @@ jobs:
           branch_name_template: "{{prefix}}issue-{{entityNumber}}-{{description}}"
           plugin_marketplaces: https://github.com/streichnoah/software-factory.git
           plugins: core@software-factory
-          # The action's built-in prompt asks for a "Create a PR" link; the
-          # appended system prompt overrides that, and makes the agent use
-          # the git-conventions skill instead of guessing the format.
+          # The action's built-in prompt brings its own commit and PR rules
+          # and asks for a "Create a PR" link. The appended system prompt
+          # overrides that: the agent must load the git-conventions skill
+          # (it did not do so on its own) and open the PR itself.
           claude_args: |
-            --allowedTools "Bash(gh pr create:*)"
-            --append-system-prompt "Follow the core:git-conventions skill for commits, branches and pull requests. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
+            --allowedTools "Skill,Bash(gh pr create:*)"
+            --append-system-prompt "Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
           # Claude's messages are hidden by default because tool output may
           # contain secrets. Re-running a job with debug logging
           # (gh run rerun <id> --debug) shows them, e.g. to see API errors.
