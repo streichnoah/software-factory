@@ -123,7 +123,7 @@ jobs:
 
           case $status in
             questions)
-              body=$(jq -r '"<!-- intake-questions -->\n\(.summary)\n\n" + ([.questions | to_entries[] | "\(.key + 1). \(.value)"] | join("\n")) + "\n\nAnswer in a comment (\"all defaults\" is fine). Intake continues automatically."' <<<"$RESULT")
+              body=$(jq -r '"<!-- intake-questions -->\n\(.summary)\n\n" + ([.questions | to_entries[] | "\(.key + 1). \(.value | sub("^\\s*[0-9]+[.)]\\s*"; ""))"] | join("\n")) + "\n\nAnswer in a comment (\"all defaults\" is fine). Intake continues automatically."' <<<"$RESULT")
               gh issue comment "$IDEA" -R "$REPO" --body "$body"
               exit 0
               ;;
