@@ -36,6 +36,7 @@ have to be built once per stack and agents work with known conventions.
 |---|---|---|
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
+| `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
 Call it from the project's `.github/workflows/ci.yml`:

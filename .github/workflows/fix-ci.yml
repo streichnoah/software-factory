@@ -1,0 +1,188 @@
+# Reusable self-healing workflow: when CI fails on a pull request opened by
+# the agent (claude[bot]), Claude reads the failure, fixes it on the PR
+# branch and pushes. The push re-runs CI. After MAX_ATTEMPTS fixes the PR
+# gets the label "needs-human" instead.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     workflow_run:
+#       workflows: [CI]
+#       types: [completed]
+#
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     issues: write
+#     id-token: write
+#     actions: read
+#     checks: read
+#
+#   jobs:
+#     fix:
+#       if: >-
+#         github.event.workflow_run.conclusion == 'failure' &&
+#         github.event.workflow_run.event == 'pull_request'
+#       uses: streichnoah/software-factory/.github/workflows/fix-ci.yml@main
+#       secrets:
+#         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#
+# workflow_run always uses the workflow file of the default branch, so a pull
+# request cannot change this workflow. It still checks out and runs the PR's
+# code with write access, which is why only PRs by claude[bot] in this
+# repository are handled (forks never are).
+#
+# Attempts are counted from the workflow's own marker comments on the PR, not
+# from anything Claude writes, so the limit holds even if Claude misbehaves.
+# Node projects (package.json) get Node and pnpm, so Claude can run the checks.
+
+name: Fix CI
+
+on:
+  workflow_call:
+    inputs:
+      max-attempts:
+        description: Fix attempts per pull request before handing over to a human.
+        type: number
+        default: 2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: OAuth token of the Claude subscription (claude setup-token).
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+  checks: read
+
+env:
+  MARKER: "<!-- fix-ci-attempt -->"
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: fix-ci-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Decide whether to fix
+        id: ctx
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          MAX: ${{ inputs.max-attempts }}
+        run: |
+          stop() { echo "$1"; echo "fix=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          [[ -n $PR ]] || stop "No pull request for this run."
+          [[ $HEAD_REPO == "$REPO" ]] || stop "Pull request from a fork."
+
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          [[ $(jq -r .state <<<"$pr") == open ]] || stop "PR #$PR is not open."
+          [[ $(jq -r .user.login <<<"$pr") == "claude[bot]" ]] || stop "PR #$PR was not opened by the agent."
+          [[ $(jq -r .head.sha <<<"$pr") == "$HEAD_SHA" ]] || stop "PR #$PR has newer commits; their CI decides."
+          if jq -e 'any(.labels[]; .name == "needs-human")' <<<"$pr" >/dev/null; then
+            stop "PR #$PR is already handed over to a human."
+          fi
+
+          attempts=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq "[.[] | select(.body | contains(\"$MARKER\"))] | length" |
+            awk '{s += $1} END {print s + 0}')
+
+          if (( attempts >= MAX )); then
+            gh label create needs-human -R "$REPO" --color d93f0b \
+              --description "Automation gave up, a human has to look" 2>/dev/null || true
+            gh pr edit "$PR" -R "$REPO" --add-label needs-human
+            gh pr comment "$PR" -R "$REPO" --body "CI is still failing after $attempts automatic fix attempts ([last run]($RUN_URL)). Handing over to a human: label \`needs-human\`."
+            stop "Limit of $MAX attempts reached."
+          fi
+          attempt=$((attempts + 1))
+
+          # Failure details for the prompt: the last lines of each failed job
+          # and, for a failed quality gate, SonarQube's reason.
+          {
+            echo "details<<EOF_DETAILS"
+            gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure") | "\(.id)\t\(.name)"' |
+              while IFS=$'\t' read -r job name; do
+                echo "### Failed job: $name"
+                echo '```'
+                gh api "repos/$REPO/actions/jobs/$job/logs" | sed -E 's/^[0-9T:.-]+Z //' | tail -n 80
+                echo '```'
+              done
+            gh api "repos/$REPO/commits/$HEAD_SHA/check-runs" \
+              --jq '.check_runs[] | select(.conclusion == "failure" and (.name | test("sonar"; "i"))) | "### \(.name)\n\(.output.title)\n\(.output.summary)"'
+            echo "EOF_DETAILS"
+          } >> "$GITHUB_OUTPUT"
+
+          gh pr comment "$PR" -R "$REPO" --body "$MARKER
+          CI failed ([run]($RUN_URL)). Automatic fix attempt $attempt of $MAX."
+
+          {
+            echo "fix=true"
+            echo "pr=$PR"
+            echo "attempt=$attempt"
+            echo "branch=$(jq -r .head.ref <<<"$pr")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ctx.outputs.fix == 'true'
+        with:
+          ref: ${{ steps.ctx.outputs.branch }}
+
+      # Same workaround as in agent.yml (anthropics/claude-code-action#1721).
+      - name: Let claude-code-action remove the checkout credentials
+        if: steps.ctx.outputs.fix == 'true'
+        run: |
+          git config --local --get-regexp '^includeif\..*\.path$' |
+            while read -r key file; do
+              git config --local --unset-all "$key"
+              git config --local --get-all include.path | grep -qxF "$file" ||
+                git config --local --add include.path "$file"
+            done
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.ctx.outputs.fix == 'true' && hashFiles('package.json') != ''
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.ctx.outputs.fix == 'true' && hashFiles('package.json') != ''
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: steps.ctx.outputs.fix == 'true' && hashFiles('package.json') != ''
+        run: pnpm install --frozen-lockfile
+
+      - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        if: steps.ctx.outputs.fix == 'true'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The upstream CI run was started by the agent's own push.
+          allowed_bots: claude
+          plugin_marketplaces: https://github.com/streichnoah/software-factory.git
+          plugins: core@software-factory
+          show_full_output: ${{ runner.debug == '1' }}
+          # With allowed_bots the action does not use auto mode, so this list
+          # is exactly what Claude may run.
+          claude_args: |
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*)"
+          prompt: |
+            CI failed on pull request #${{ steps.ctx.outputs.pr }} (branch `${{ steps.ctx.outputs.branch }}`), which you opened.
+            This is automatic fix attempt ${{ steps.ctx.outputs.attempt }} of ${{ inputs.max-attempts }}.
+
+            Failure details:
+
+            ${{ steps.ctx.outputs.details }}
+
+            Fix the cause, not the symptom: do not weaken tests, lint rules, coverage thresholds or the quality gate.
+            If the project has a package.json, run the failing checks locally with pnpm (e.g. pnpm lint, pnpm typecheck, pnpm test:coverage, pnpm build) until they pass.
+            Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one.
+            Then push with: git push origin HEAD
+            If you cannot find a safe fix, change nothing and explain why in your final message.
