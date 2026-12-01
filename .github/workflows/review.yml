@@ -130,7 +130,8 @@ jobs:
           prompt: |
             Review pull request #${{ steps.ctx.outputs.pr }} in ${{ github.repository }}.
             The checkout is at the PR's head commit; compare against origin/${{ steps.ctx.outputs.base }} with `git diff origin/${{ steps.ctx.outputs.base }}...HEAD`.
-            Read the PR with `gh pr view ${{ steps.ctx.outputs.pr }}` and the issue it closes with `gh issue view <n>`.
+            Read the PR with `gh pr view ${{ steps.ctx.outputs.pr }} --json title,body,closingIssuesReferences` and the issue it closes with `gh issue view <n> --json title,body`.
+            Always pass --json: without it gh also queries project boards, which this token may not read.
             CI and the SonarQube quality gate already passed.
 
             Load the core:pr-review skill with the Skill tool and follow it.
