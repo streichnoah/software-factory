@@ -8,7 +8,7 @@ GitHub workflows I use across my projects.
 
 | Plugin | Description |
 |---|---|
-| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review: blocking findings, non-blocking follow-ups, risk rating), `issue-intake` (turns an idea into issues with acceptance criteria and dependencies). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
+| `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review: blocking findings, non-blocking follow-ups, risk rating), `issue-intake` (turns an idea into issues with acceptance criteria and dependencies), `container-image` (Dockerfile and .dockerignore conventions for the release workflow). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
 
 ## Stacks
 
@@ -35,6 +35,7 @@ have to be built once per stack and agents work with known conventions.
 | Workflow | For | Jobs |
 |---|---|---|
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
+| `release-node.yml` | Web apps (Node, pnpm) | After green CI on `main`: builds `./Dockerfile` and pushes `ghcr.io/<owner>/<repo>:<commit-sha>` |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
 | `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`. Findings are fixed in a loop until a review has none (max. 3 rounds, then `needs-human`); follow-ups outside the PR become issues. With zero findings the PR is squash-merged by the factory app, unless it changes `.github/`, `.claude/` or secrets, which always go to the owner |
@@ -42,7 +43,7 @@ have to be built once per stack and agents work with known conventions.
 | `dispatch.yml` | Every project (included in the template) | When an issue closes, starts every `queued` issue whose blockers are all closed (label `claude`) |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
-Call it from the project's `.github/workflows/ci.yml`:
+Call them from the project's `.github/workflows/ci.yml`:
 
 ```yaml
 jobs:
@@ -50,6 +51,14 @@ jobs:
     uses: streichnoah/software-factory/.github/workflows/ci-node.yml@main
     secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  release:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: streichnoah/software-factory/.github/workflows/release-node.yml@main
 ```
 
 The conventions a project must follow are documented at the top of each
