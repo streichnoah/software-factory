@@ -1,0 +1,71 @@
+# Saves the token usage and the API list-price cost of one Claude run as a
+# small artifact (claude-usage-<kind>-<attempt>), for the factory dashboard. Only the
+# numbers from the final result message are kept, never prompts or output.
+# With a Claude subscription nothing is billed per token: the cost is what
+# the run would cost through the API (costBasis "list").
+name: Claude usage
+description: Store token usage and API-equivalent cost of a claude-code-action run
+
+inputs:
+  execution-file:
+    description: The execution_file output of claude-code-action.
+    required: true
+  kind:
+    description: What the run did, e.g. agent, intake, review, review-fix, fix-ci.
+    required: true
+  number:
+    description: Issue or pull request the run worked on.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: usage
+      shell: bash
+      # Recording usage must never fail a factory run.
+      continue-on-error: true
+      env:
+        FILE: ${{ inputs.execution-file }}
+        KIND: ${{ inputs.kind }}
+        NUMBER: ${{ inputs.number }}
+      run: |
+        out="$RUNNER_TEMP/claude-usage-$KIND.json"
+        if [[ -z $FILE || ! -f $FILE ]]; then
+          echo "No execution file, nothing to record."
+          exit 0
+        fi
+        jq --arg kind "$KIND" --arg number "$NUMBER" \
+           --arg repo "$GITHUB_REPOSITORY" --arg workflow "$GITHUB_WORKFLOW" --arg job "$GITHUB_JOB" \
+           --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+           --arg at "$(date -u +%FT%TZ)" '
+          (map(select(.type == "result")) | last) as $r
+          | if $r == null then empty else {
+              version: 1, repo: $repo, workflow: $workflow, job: $job, run: $run, attempt: $attempt,
+              kind: $kind, number: ($number | if . == "" then null else tonumber end), finishedAt: $at,
+              isError: ($r.is_error // false), durationMs: ($r.duration_ms // 0), turns: ($r.num_turns // 0),
+              costUsd: ($r.total_cost_usd // 0),
+              tokens: {
+                input: ($r.usage.input_tokens // 0), output: ($r.usage.output_tokens // 0),
+                cacheRead: ($r.usage.cache_read_input_tokens // 0), cacheWrite: ($r.usage.cache_creation_input_tokens // 0)
+              },
+              models: (($r.modelUsage // {}) | with_entries(.value |= {
+                input: (.inputTokens // 0), output: (.outputTokens // 0),
+                cacheRead: (.cacheReadInputTokens // 0), cacheWrite: (.cacheCreationInputTokens // 0),
+                costUsd: (.costUSD // 0)
+              }))
+            } end' "$FILE" > "$out"
+        if [[ ! -s $out ]]; then
+          echo "No result message in the execution file."
+          exit 0
+        fi
+        echo "file=$out" >> "$GITHUB_OUTPUT"
+        jq -r '"### Claude usage (\(.kind))\n\n| Tokens in | out | cache read | cache write | API list price |\n|---:|---:|---:|---:|---:|\n| \(.tokens.input) | \(.tokens.output) | \(.tokens.cacheRead) | \(.tokens.cacheWrite) | $\(.costUsd * 1000 | round / 1000) |"' "$out" >> "$GITHUB_STEP_SUMMARY"
+
+    - if: steps.usage.outputs.file != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: claude-usage-${{ inputs.kind }}-${{ github.run_attempt }}
+        path: ${{ steps.usage.outputs.file }}
+        retention-days: 90
+        if-no-files-found: ignore

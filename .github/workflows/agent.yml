@@ -110,6 +110,7 @@ jobs:
         uses: streichnoah/software-factory/.github/actions/plugins@main
 
       - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        id: claude
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           label_trigger: claude
@@ -133,3 +134,11 @@ jobs:
           # contain secrets. Re-running a job with debug logging
           # (gh run rerun <id> --debug) shows them, e.g. to see API errors.
           show_full_output: ${{ runner.debug == '1' }}
+
+      - name: Record Claude usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/usage@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          kind: agent
+          number: ${{ github.event.issue.number || github.event.pull_request.number }}

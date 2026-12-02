@@ -210,6 +210,14 @@ jobs:
             Load the core:pr-review skill with the Skill tool and follow it.
             Do not change any files. Return the risk, a one-paragraph summary, the findings and the follow-ups.
 
+      - name: Record Claude usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/usage@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          kind: review
+          number: ${{ steps.ctx.outputs.pr }}
+
       - name: Publish review
         id: publish
         if: always() && steps.ctx.outputs.review == 'true'
@@ -350,6 +358,7 @@ jobs:
         uses: streichnoah/software-factory/.github/actions/plugins@main
 
       - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        id: claude
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: claude
@@ -370,6 +379,14 @@ jobs:
             If the project has a package.json, run pnpm lint, pnpm typecheck and pnpm test:coverage until they pass.
             Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one (read it with `gh pr view ${{ needs.review.outputs.pr }} --json body`).
             Then push with: git push origin HEAD
+
+      - name: Record Claude usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/usage@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          kind: review-fix
+          number: ${{ needs.review.outputs.pr }}
 
   merge:
     needs: review

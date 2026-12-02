@@ -112,6 +112,14 @@ jobs:
             Do not change any files.
             Return status "questions" with the questions, "ready" with the tickets (each with a short unique key; depends_on lists keys of other tickets in this result), or "rejected" with the reason in the summary.
 
+      - name: Record Claude usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/usage@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          kind: intake
+          number: ${{ github.event.issue.number }}
+
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:

@@ -170,6 +170,7 @@ jobs:
         uses: streichnoah/software-factory/.github/actions/plugins@main
 
       - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        id: claude
         if: steps.ctx.outputs.fix == 'true'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -196,3 +197,11 @@ jobs:
             Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one.
             Then push with: git push origin HEAD
             If you cannot find a safe fix, change nothing and explain why in your final message.
+
+      - name: Record Claude usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/usage@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          kind: fix-ci
+          number: ${{ steps.ctx.outputs.pr }}
