@@ -101,8 +101,12 @@ through an issue, because `.github/` changes always go to the owner. Finally
 it creates the labels `idea`, `claude` and `queued`, offers to set the
 secrets `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and
 `SONAR_TOKEN` (optional), and with `--deploy` creates the deploy key for
-the GitOps repository. The app folder in the GitOps repository is still
-created by hand.
+the GitOps repository and pushes the app there: `<name>/` from the GitOps
+repository's own template `templates/factory-app/` (placeholders `__APP__`,
+`__OWNER__`, `__IMAGE__`), `apps/<name>.yaml` for Argo CD and the pull
+secret `ghcr-pull`, sealed with `kubeseal` from a read-only GHCR token
+(`~/.config/factory/ghcr-pull-token` or asked for). Domain and network
+details stay in the GitOps repository.
 
 Intake, dispatch and auto-merge use a GitHub App of your own (the "factory app",
 permissions: contents, issues and pull requests read/write, no webhook),

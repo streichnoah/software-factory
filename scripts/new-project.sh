@@ -20,6 +20,9 @@ APP_SLUG="${FACTORY_APP_SLUG:-streichnoah-factory-bot}"
 # GitOps repository that Argo CD syncs. The project's deploy job writes the
 # new image tag there with its own deploy key. Empty: skip the deploy step.
 GITOPS_REPO="${FACTORY_GITOPS_REPO-streichnoah/k3s-cluster}"
+# Read-only GHCR token (classic, scope read:packages) for the cluster's pull
+# secret. Read from this file if it exists, otherwise asked for (hidden).
+GHCR_TOKEN_FILE="${FACTORY_GHCR_TOKEN_FILE:-$HOME/.config/factory/ghcr-pull-token}"
 
 NAME=""
 DESCRIPTION=""
@@ -33,8 +36,9 @@ OWNER=""
 DIR=""
 REPO_EXISTS=0
 KEY_DIR=""
+GITOPS_DIR=""
 
-TOTAL_STEPS=12
+TOTAL_STEPS=13
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -69,8 +73,14 @@ on_error() {
   printf 'Finished steps are detected and skipped.\n' >&2
 }
 trap on_error ERR
-# Never leave a generated private key behind, also not after a failure.
-trap '[[ -n $KEY_DIR ]] && rm -rf -- "$KEY_DIR"' EXIT
+# Never leave a generated private key or a temporary clone behind, also not
+# after a failure.
+cleanup() {
+  [[ -n $KEY_DIR && -d $KEY_DIR ]] && rm -rf -- "$KEY_DIR"
+  [[ -n $GITOPS_DIR && -d $GITOPS_DIR ]] && rm -rf -- "$GITOPS_DIR"
+  return 0
+}
+trap cleanup EXIT
 
 usage() {
   cat <<EOF
@@ -103,7 +113,8 @@ Environment:
   FACTORY_APP_CLIENT_ID     factory app client ID (default: $APP_CLIENT_ID)
   FACTORY_APP_KEY_FILE      factory app key file  (default: $APP_KEY_FILE)
   FACTORY_APP_SLUG          factory app name      (default: $APP_SLUG)
-  FACTORY_GITOPS_REPO       GitOps repository     (default: $GITOPS_REPO, empty: no deploy key)
+  FACTORY_GITOPS_REPO       GitOps repository     (default: $GITOPS_REPO, empty: no deploy)
+  FACTORY_GHCR_TOKEN_FILE   GHCR read token file  (default: $GHCR_TOKEN_FILE, else asked)
   NO_COLOR                  disable colored output
 EOF
 }
@@ -639,14 +650,98 @@ deploy_access() {
   ok "deploy key '$title' on $GITOPS_REPO, secret K3S_CLUSTER_DEPLOY_KEY in $repo"
 }
 
+# The app folder in the GitOps repository, from its template
+# templates/factory-app/ (placeholders __APP__, __OWNER__, __IMAGE__), plus
+# apps/<name>.yaml for Argo CD and the sealed pull secret ghcr-pull. The
+# template lives in the GitOps repository, so domain and network details stay
+# out of the factory. Pushed straight to its main branch; Argo CD syncs it.
+cluster_app() {
+  step "Cluster app (GitOps repository)"
+  local app=$NAME image tpl token="" f base attempt
+
+  if [[ $DEPLOY != yes ]]; then
+    skip "not deployed"
+    return
+  fi
+  for f in kubectl kubeseal; do
+    if ! command -v "$f" >/dev/null; then
+      warn "'$f' not found: create $NAME/ in $GITOPS_REPO by hand, then run the script again"
+      return
+    fi
+  done
+  if ! kubeseal --fetch-cert >/dev/null 2>&1; then
+    warn "kubeseal cannot reach the cluster (kubectl context '$(kubectl config current-context 2>/dev/null)')."
+    detail "Fix the connection and run the script again; this step is resumed."
+    return
+  fi
+
+  GITOPS_DIR=$(mktemp -d)
+  gh repo clone "$GITOPS_REPO" "$GITOPS_DIR/repo" -- --quiet --depth 1
+  if [[ -e $GITOPS_DIR/repo/$app ]]; then
+    skip "$app/ exists in $GITOPS_REPO"
+    return
+  fi
+  tpl=$GITOPS_DIR/repo/templates/factory-app
+  if [[ ! -f $tpl/_application.yaml ]]; then
+    warn "$GITOPS_REPO has no templates/factory-app/: create $app/ by hand"
+    return
+  fi
+
+  if [[ -r $GHCR_TOKEN_FILE ]]; then
+    token=$(<"$GHCR_TOKEN_FILE")
+  elif interactive; then
+    detail "The cluster pulls the private image with a classic token, scope read:packages only:"
+    detail "https://github.com/settings/tokens/new?scopes=read:packages&description=ghcr-pull"
+    detail "(save it in $GHCR_TOKEN_FILE to skip this question next time)"
+    read -rsp "      GHCR read token (hidden): " token || die "input closed"
+    printf '\n' >&2
+  fi
+  if [[ -z $token ]]; then
+    warn "no GHCR read token: put it in $GHCR_TOKEN_FILE and run the script again"
+    return
+  fi
+
+  image="ghcr.io/${OWNER,,}/${NAME,,}"
+  mkdir "$GITOPS_DIR/repo/$app"
+  for f in "$tpl"/*.yaml; do
+    base=${f##*/}
+    [[ $base == _application.yaml ]] && continue
+    sed -e "s|__APP__|$app|g" -e "s|__OWNER__|$OWNER|g" -e "s|__IMAGE__|$image|g" \
+      "$f" >"$GITOPS_DIR/repo/$app/$base"
+  done
+  sed -e "s|__APP__|$app|g" -e "s|__OWNER__|$OWNER|g" -e "s|__IMAGE__|$image|g" \
+    "$tpl/_application.yaml" >"$GITOPS_DIR/repo/apps/$app.yaml"
+
+  # The token goes through the environment and pipes only, never argv.
+  GHCR_USER=$OWNER GHCR_TOKEN=$token jq -n '{auths: {"ghcr.io": {
+      username: env.GHCR_USER, password: env.GHCR_TOKEN,
+      auth: ("\(env.GHCR_USER):\(env.GHCR_TOKEN)" | @base64)}}}' \
+    | kubectl create secret generic ghcr-pull -n "$app" --dry-run=client -o yaml \
+        --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin \
+    | kubeseal --format yaml >"$GITOPS_DIR/repo/$app/ghcr-pull.sealed.yaml"
+  token=""
+
+  # Fail here, not in Argo CD, if the result does not render.
+  kubectl kustomize "$GITOPS_DIR/repo/$app" >/dev/null
+
+  git -C "$GITOPS_DIR/repo" add -A
+  git -C "$GITOPS_DIR/repo" commit --quiet -m "$app: add app from the software factory" \
+    -m "Source: https://github.com/$OWNER/$NAME"
+  for attempt in 1 2 3; do
+    if git -C "$GITOPS_DIR/repo" pull --quiet --rebase && git -C "$GITOPS_DIR/repo" push --quiet; then
+      ok "$app/ and apps/$app.yaml in $GITOPS_REPO, Argo CD syncs it; the pod waits for the first image"
+      return
+    fi
+    detail "push failed (attempt $attempt/3), retrying"
+    sleep 3
+  done
+  die "could not push to $GITOPS_REPO"
+}
+
 summary() {
   printf '\n%sProject ready%s\n' "$BOLD" "$RESET" >&2
   printf '  Repository  https://github.com/%s/%s\n' "$OWNER" "$NAME" >&2
   printf '  Local       %s\n' "$DIR" >&2
-  if [[ $DEPLOY == yes ]]; then
-    printf '\n  Deploy: the app folder %s/ in %s (kustomization with image "%s",\n' "$NAME" "$GITOPS_REPO" "$NAME" >&2
-    printf '  pull secret, apps/%s.yaml) is still created by hand, like factory-test-2/.\n' "$NAME" >&2
-  fi
   printf '\n  Next: cd %s && claude\n' "$NAME" >&2
 }
 
@@ -667,6 +762,7 @@ main() {
   branch_protection
   issue_automation
   deploy_access
+  cluster_app
   summary
 }
 
