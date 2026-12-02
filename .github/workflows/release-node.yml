@@ -22,7 +22,9 @@
 # reduce the caller's permissions, never raise them.
 #
 # Conventions the project must follow:
-#   - a Dockerfile in the repository root (see the core:container-image skill)
+#   - a Dockerfile in the repository root (see the core:container-image skill).
+#     Until it exists (a new project), the release is skipped and its "image"
+#     output stays empty, so deploy.yml is skipped too.
 #   - a .dockerignore that keeps node_modules, .next, .env* and .git out
 #
 # The image gets the OCI label org.opencontainers.image.source, which links
@@ -75,13 +77,21 @@ jobs:
       - uses: actions/checkout@v7
 
       # Registry names must be lower case; GitHub owners and repositories may not be.
+      # No Dockerfile yet (new project): no image name, every later step is skipped.
       - name: Image name
         id: name
         env:
           IMAGE: ${{ inputs.image-name || format('ghcr.io/{0}', github.repository) }}
-        run: echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          if [[ ! -f $DOCKERFILE ]]; then
+            echo "::notice::No $DOCKERFILE yet, release and deploy skipped."
+            exit 0
+          fi
+          echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
 
       - name: Tags and labels
+        if: steps.name.outputs.image != ''
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -89,8 +99,10 @@ jobs:
           tags: type=sha,format=long,prefix=
 
       - uses: docker/setup-buildx-action@v4
+        if: steps.name.outputs.image != ''
 
       - name: Log in to GHCR
+        if: steps.name.outputs.image != ''
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -98,6 +110,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        if: steps.name.outputs.image != ''
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -110,6 +123,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Summary
+        if: steps.name.outputs.image != ''
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}

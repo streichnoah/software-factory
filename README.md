@@ -35,8 +35,8 @@ have to be built once per stack and agents work with known conventions.
 
 | Workflow | For | Jobs |
 |---|---|---|
-| `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
-| `release-node.yml` | Web apps (Node, pnpm) | After green CI on `main`: builds `./Dockerfile` and pushes `ghcr.io/<owner>/<repo>:<commit-sha>` |
+| `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate (skipped without `SONAR_TOKEN`) |
+| `release-node.yml` | Web apps (Node, pnpm) | After green CI on `main`: builds `./Dockerfile` and pushes `ghcr.io/<owner>/<repo>:<commit-sha>`; skipped (and deploy with it) until the project has a Dockerfile |
 | `deploy.yml` | Apps running in the cluster | After release: writes the new image tag into `<app>/kustomization.yaml` of the GitOps repository (`streichnoah/k3s-cluster`), Argo CD rolls it out |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
@@ -45,7 +45,8 @@ have to be built once per stack and agents work with known conventions.
 | `dispatch.yml` | Every project (included in the template) | When an issue closes, starts every `queued` issue whose blockers are all closed (label `claude`) |
 | `agent.yml` | Every project (included in the template) | Claude implements issues labeled `claude` (and answers `@claude` comments), following `core:git-conventions`, and opens the pull request itself |
 
-Call them from the project's `.github/workflows/ci.yml`:
+Call them from the project's `.github/workflows/ci.yml`. `new-project.sh`
+writes this file for Node stacks (release and deploy only with `--deploy`):
 
 ```yaml
 jobs:
@@ -93,9 +94,15 @@ Run from the directory the project should be cloned into:
 It asks for name, description, stack and visibility (or takes them as
 options, see `--help`), creates the repository from
 [project-template](https://github.com/streichnoah/project-template),
-installs the plugins and lets Claude scaffold the project. Finally it
-creates the labels `idea`, `claude` and `queued`, offers to set the secret
-`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for the agent.
+installs the plugins, writes `.github/workflows/ci.yml` for Node stacks and
+lets Claude scaffold the project (the CI contract goes into its CLAUDE.md).
+Without `ci.yml` no agent PR is ever reviewed or merged, and it cannot come
+through an issue, because `.github/` changes always go to the owner. Finally
+it creates the labels `idea`, `claude` and `queued`, offers to set the
+secrets `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and
+`SONAR_TOKEN` (optional), and with `--deploy` creates the deploy key for
+the GitOps repository. The app folder in the GitOps repository is still
+created by hand.
 
 Intake, dispatch and auto-merge use a GitHub App of your own (the "factory app",
 permissions: contents, issues and pull requests read/write, no webhook),

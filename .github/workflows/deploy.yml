@@ -4,7 +4,8 @@
 #   merge -> CI -> release (image :<sha> in GHCR) -> deploy (tag in GitOps repo) -> Argo CD
 #
 # Call it as a job in the project's ci.yml, after release. It is skipped
-# automatically whenever release is skipped (pull requests):
+# automatically whenever release is skipped (pull requests) or released no
+# image (no Dockerfile yet):
 #
 #   jobs:
 #     ...
@@ -57,6 +58,7 @@ permissions:
 jobs:
   deploy:
     name: Write tag to GitOps repository
+    if: inputs.image != ''
     runs-on: ubuntu-latest
     # One deploy of this project at a time, in order: an older deploy never
     # overtakes a newer one. Concurrency groups only apply within one

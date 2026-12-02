@@ -2,7 +2,8 @@
 # new-project.sh - create a new project from the software-factory template.
 #
 # Creates a GitHub repository from the template, clones it into the current
-# directory, installs the factory plugins and lets Claude scaffold the project.
+# directory, installs the factory plugins, adds the CI workflow for the stack
+# and lets Claude scaffold the project.
 # Every step detects work that is already done, so after a failure you can run
 # the same command again and it continues where it stopped.
 
@@ -25,6 +26,7 @@ DESCRIPTION=""
 STACK=""
 VISIBILITY=""
 WEB=""
+DEPLOY=""
 ASSUME_YES=0
 
 OWNER=""
@@ -32,7 +34,7 @@ DIR=""
 REPO_EXISTS=0
 KEY_DIR=""
 
-TOTAL_STEPS=11
+TOTAL_STEPS=12
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -86,6 +88,9 @@ Options:
       --private            Create a private repository
       --web / --no-web     Web app with a user interface: enable the plugin
                            web@software-factory (default: guessed from the stack)
+      --deploy / --no-deploy
+                           Release images and deploy them to the cluster through
+                           the GitOps repository (default: asked, yes with -y)
   -y, --yes                Never prompt: fail on missing values, commit without asking
   -h, --help               Show this help
 
@@ -152,6 +157,8 @@ parse_args() {
       --private)        VISIBILITY=private; shift ;;
       --web)            WEB=yes; shift ;;
       --no-web)         WEB=no; shift ;;
+      --deploy)         DEPLOY=yes; shift ;;
+      --no-deploy)      DEPLOY=no; shift ;;
       -y|--yes)         ASSUME_YES=1; shift ;;
       -h|--help)        usage; exit 0 ;;
       -*)               die "unknown option: $1 (see --help)" ;;
@@ -194,6 +201,24 @@ origin_matches() {
 marketplace_known() {
   claude plugin marketplace list --json \
     | jq -e --arg n "$MARKETPLACE_NAME" 'any(.[]; .name == $n)' >/dev/null
+}
+
+# The factory has reusable CI, release and deploy workflows for Node.js
+# (pnpm) only; other stacks need their own ci.yml.
+node_stack() {
+  [[ ${STACK,,} =~ (^|[^a-z.])(typescript|javascript|node|nodejs|node\.js|next|nextjs|next\.js|react|vue|svelte|astro|ts|js|pnpm)([^a-z]|$) ]]
+}
+
+# decide_deploy -> sets DEPLOY to yes or no, asks once
+decide_deploy() {
+  [[ -n $DEPLOY ]] && return 0
+  if [[ -z $GITOPS_REPO ]]; then
+    DEPLOY=no
+  elif confirm "Deploy this project to the cluster? (release to GHCR, deploy key for $GITOPS_REPO)" y; then
+    DEPLOY=yes
+  else
+    DEPLOY=no
+  fi
 }
 
 plugin_installed_here() {
@@ -322,6 +347,78 @@ stack_plugins() {
   ok "$plugin enabled"
 }
 
+# Without ci.yml no CI runs, so no review and no merge: the pipeline starts
+# with "CI completed" (workflow_run on the workflow named CI). It cannot come
+# through an issue either: changes to .github/ always go to a human and the
+# factory app may not merge them. So it is part of the bootstrap commit.
+ci_workflow() {
+  step "CI workflow"
+  local file=$DIR/.github/workflows/ci.yml
+
+  if [[ -f $file ]]; then
+    skip ".github/workflows/ci.yml exists"
+    return
+  fi
+  if ! node_stack; then
+    warn "no factory CI for the stack '$STACK'. Add .github/workflows/ci.yml named \"CI\" yourself,"
+    detail "or agent PRs are never reviewed and merged (review and fix-ci start when CI completes)."
+    return
+  fi
+  decide_deploy
+
+  mkdir -p "$(dirname "$file")"
+  cat >"$file" <<'EOF'
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Lint, typecheck, tests with coverage, build; SonarQube Cloud if the
+  # secret SONAR_TOKEN is set.
+  ci:
+    uses: streichnoah/software-factory/.github/workflows/ci-node.yml@main
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+EOF
+  if [[ $DEPLOY == yes ]]; then
+    cat >>"$file" <<EOF
+
+  # Green main: image to GHCR (skipped until there is a Dockerfile) ...
+  release:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: streichnoah/software-factory/.github/workflows/release-node.yml@main
+
+  # ... and its tag into the GitOps repository, Argo CD rolls it out.
+  deploy:
+    needs: release
+    uses: streichnoah/software-factory/.github/workflows/deploy.yml@main
+    with:
+      image: \${{ needs.release.outputs.image }}
+      tag: \${{ needs.release.outputs.tag }}
+      gitops-repository: $GITOPS_REPO
+    secrets:
+      K3S_CLUSTER_DEPLOY_KEY: \${{ secrets.K3S_CLUSTER_DEPLOY_KEY }}
+EOF
+    ok "ci.yml with CI, release and deploy"
+  else
+    ok "ci.yml with CI only"
+  fi
+}
+
 install_plugins() {
   step "Install plugins"
   local settings=$DIR/.claude/settings.json plugins plugin before
@@ -353,7 +450,20 @@ kickoff() {
   fi
   detail "Claude is scaffolding the project, this can take a few minutes"
 
-  local prompt output
+  local prompt output contract=""
+  if [[ -f $DIR/.github/workflows/ci.yml ]] && node_stack; then
+    contract=$(cat <<'EOF'
+
+CI contract: .github/workflows/ci.yml calls the factory's Node CI. Write it
+into CLAUDE.md (section "CI and release") so every agent follows it:
+- pnpm with the version in package.json "packageManager", Node version in .nvmrc
+- package.json scripts: lint, typecheck, test:coverage (writes coverage/lcov.info), build
+- tests named *.test.ts(x) or *.spec.ts(x)
+- a Dockerfile in the repository root following the core:container-image
+  skill; until it exists, release and deploy are skipped
+EOF
+)
+  fi
   prompt=$(cat <<EOF
 Use the project-kickoff skill to scaffold this repository.
 
@@ -362,6 +472,7 @@ Stack: $STACK
 
 Description:
 $DESCRIPTION
+$contract
 EOF
 )
   output=$(cd "$DIR" && claude -p "$prompt" \
@@ -395,7 +506,7 @@ commit_and_push() {
 chore: scaffold project with project-kickoff
 
 Generate CLAUDE.md, README.md, .gitignore and the initial folder
-layout from the project description.
+layout from the project description, and add the CI workflow.
 
 Factory-Bootstrap: true
 Co-Authored-By: Claude <noreply@anthropic.com>
@@ -450,6 +561,21 @@ issue_automation() {
     detail "gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo"
   fi
 
+  # SonarQube Cloud is optional: ci-node.yml skips the scan without a token.
+  if grep -qxF SONAR_TOKEN <<<"$secrets"; then
+    skip "secret SONAR_TOKEN exists"
+  elif [[ -f $DIR/.github/workflows/ci.yml ]] && interactive && {
+      detail "SonarQube Cloud: import $repo at https://sonarcloud.io/projects/create,"
+      detail "choose 'With GitHub Actions' (Automatic Analysis off), then copy the token."
+      confirm "Set secret SONAR_TOKEN now?" y
+    }; then
+    gh secret set SONAR_TOKEN -R "$repo"
+    ok "secret SONAR_TOKEN"
+  else
+    skip "no SONAR_TOKEN, CI runs without SonarQube Cloud. Add it later with:"
+    detail "gh secret set SONAR_TOKEN -R $repo"
+  fi
+
   if gh variable list -R "$repo" --json name --jq '.[].name' | grep -qxF FACTORY_APP_CLIENT_ID; then
     skip "variable FACTORY_APP_CLIENT_ID exists"
   else
@@ -485,8 +611,9 @@ deploy_access() {
     skip "secret K3S_CLUSTER_DEPLOY_KEY exists"
     return
   fi
-  if ! confirm "Will this project be deployed to the cluster? Then it gets a deploy key with write access to $GITOPS_REPO." y; then
-    skip "no deploy key. Run the script again to add it later."
+  decide_deploy
+  if [[ $DEPLOY != yes ]]; then
+    skip "not deployed. Run the script again with --deploy to add the key later."
     return
   fi
   command -v ssh-keygen >/dev/null || die "'ssh-keygen' not found in PATH"
@@ -516,6 +643,10 @@ summary() {
   printf '\n%sProject ready%s\n' "$BOLD" "$RESET" >&2
   printf '  Repository  https://github.com/%s/%s\n' "$OWNER" "$NAME" >&2
   printf '  Local       %s\n' "$DIR" >&2
+  if [[ $DEPLOY == yes ]]; then
+    printf '\n  Deploy: the app folder %s/ in %s (kustomization with image "%s",\n' "$NAME" "$GITOPS_REPO" "$NAME" >&2
+    printf '  pull secret, apps/%s.yaml) is still created by hand, like factory-test-2/.\n' "$NAME" >&2
+  fi
   printf '\n  Next: cd %s && claude\n' "$NAME" >&2
 }
 
@@ -529,6 +660,7 @@ main() {
   clone_repo
   ensure_marketplace
   stack_plugins
+  ci_workflow
   install_plugins
   kickoff
   commit_and_push

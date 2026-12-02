@@ -9,6 +9,9 @@
 #       secrets:
 #         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 #
+# SonarQube Cloud is optional: without SONAR_TOKEN the Sonar job only notes
+# that it was skipped and passes.
+#
 # Conventions the project must follow:
 #   - Node version in .nvmrc, pnpm version in package.json "packageManager"
 #   - scripts: lint, typecheck, test:coverage (writes coverage/lcov.info), build
@@ -31,8 +34,8 @@ on:
         default: ""
     secrets:
       SONAR_TOKEN:
-        description: SonarQube Cloud token of the project.
-        required: true
+        description: SonarQube Cloud token of the project. Without it the scan is skipped.
+        required: false
 
 permissions:
   contents: read
@@ -91,21 +94,29 @@ jobs:
     name: SonarQube
     needs: test
     runs-on: ubuntu-latest
+    # Secrets cannot be used in an if; the env makes the token's presence testable.
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
+      - name: Skip without token
+        if: env.SONAR_TOKEN == ''
+        run: echo "::notice::No SONAR_TOKEN, SonarQube Cloud scan skipped."
+
       - uses: actions/checkout@v7
+        if: env.SONAR_TOKEN != ''
         with:
           fetch-depth: 0 # full history, Sonar needs it to detect new code
 
       - name: Download coverage
+        if: env.SONAR_TOKEN != ''
         uses: actions/download-artifact@v8
         with:
           name: coverage
           path: coverage
 
       - name: SonarQube Cloud scan
+        if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@v8
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
           args: >
             -Dsonar.organization=${{ inputs.sonar-organization || github.repository_owner }}
