@@ -442,6 +442,28 @@ jobs:
           kind: review-fix
           number: ${{ needs.review.outputs.pr }}
 
+      # Without a new commit nothing starts CI and the review again, and the
+      # PR would wait forever. Hand it over with the reason instead.
+      - name: Hand over if nothing was pushed
+        if: always() && steps.claude.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.review.outputs.pr }}
+          BRANCH: ${{ needs.review.outputs.branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          remote=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
+          [[ $remote =~ ^[0-9a-f]{40}$ ]] || remote=""   # gh prints error bodies on stdout
+          if [[ -n $remote && $remote != "$HEAD_SHA" ]]; then
+            echo "New commit $remote pushed; CI and the review take over."
+            exit 0
+          fi
+          gh label create needs-human -R "$REPO" --color d93f0b \
+            --description "Automation gave up, a human has to look" 2>/dev/null || true
+          gh pr edit "$PR" -R "$REPO" --add-label needs-human
+          gh pr comment "$PR" -R "$REPO" --body "The automatic fix round ended without pushing a commit, so CI and the review cannot run again. A human has to look ([run](${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}))."
+
   merge:
     needs: review
     if: needs.review.outputs.clean == 'true' && inputs.auto-merge
@@ -633,3 +655,25 @@ jobs:
           execution-file: ${{ steps.claude.outputs.execution_file }}
           kind: resolve-conflicts
           number: ${{ needs.review.outputs.pr }}
+
+      # Without a new commit nothing starts CI and the review again, and the
+      # PR would wait forever. Hand it over with the reason instead.
+      - name: Hand over if nothing was pushed
+        if: always() && steps.claude.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.review.outputs.pr }}
+          BRANCH: ${{ needs.review.outputs.branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          remote=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
+          [[ $remote =~ ^[0-9a-f]{40}$ ]] || remote=""   # gh prints error bodies on stdout
+          if [[ -n $remote && $remote != "$HEAD_SHA" ]]; then
+            echo "New commit $remote pushed; CI and the review take over."
+            exit 0
+          fi
+          gh label create needs-human -R "$REPO" --color d93f0b \
+            --description "Automation gave up, a human has to look" 2>/dev/null || true
+          gh pr edit "$PR" -R "$REPO" --add-label needs-human
+          gh pr comment "$PR" -R "$REPO" --body "The automatic conflict resolution ended without pushing a commit, so CI and the review cannot run again. A human has to look ([run](${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}))."

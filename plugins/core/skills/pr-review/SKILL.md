@@ -82,6 +82,8 @@ Each finding has:
 
 An empty list of findings is a valid result. Do not invent findings to look thorough.
 
+A finding is always about the code, tests or configuration in the diff, because the fix agent can only change files. The pull request description, title or commit messages are never findings: if the description is out of date, say so in the summary. On a re-review, also set `previous` (true for a finding of the last review that is not fully fixed, false for anything new).
+
 ## Follow-ups
 
 Each follow-up has a `title` (an issue title, imperative, e.g. "Add
