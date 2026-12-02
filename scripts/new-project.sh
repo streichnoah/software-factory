@@ -16,6 +16,9 @@ MARKETPLACE_REPO="${FACTORY_MARKETPLACE_REPO:-streichnoah/software-factory}"
 APP_CLIENT_ID="${FACTORY_APP_CLIENT_ID:-Iv23liaYpnmuwBN3Q3K0}"
 APP_KEY_FILE="${FACTORY_APP_KEY_FILE:-$HOME/.config/factory/factory-bot.pem}"
 APP_SLUG="${FACTORY_APP_SLUG:-streichnoah-factory-bot}"
+# GitOps repository that Argo CD syncs. The project's deploy job writes the
+# new image tag there with its own deploy key. Empty: skip the deploy step.
+GITOPS_REPO="${FACTORY_GITOPS_REPO-streichnoah/k3s-cluster}"
 
 NAME=""
 DESCRIPTION=""
@@ -26,8 +29,9 @@ ASSUME_YES=0
 OWNER=""
 DIR=""
 REPO_EXISTS=0
+KEY_DIR=""
 
-TOTAL_STEPS=9
+TOTAL_STEPS=10
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -62,6 +66,8 @@ on_error() {
   printf 'Finished steps are detected and skipped.\n' >&2
 }
 trap on_error ERR
+# Never leave a generated private key behind, also not after a failure.
+trap '[[ -n $KEY_DIR ]] && rm -rf -- "$KEY_DIR"' EXIT
 
 usage() {
   cat <<EOF
@@ -89,6 +95,7 @@ Environment:
   FACTORY_APP_CLIENT_ID     factory app client ID (default: $APP_CLIENT_ID)
   FACTORY_APP_KEY_FILE      factory app key file  (default: $APP_KEY_FILE)
   FACTORY_APP_SLUG          factory app name      (default: $APP_SLUG)
+  FACTORY_GITOPS_REPO       GitOps repository     (default: $GITOPS_REPO, empty: no deploy key)
   NO_COLOR                  disable colored output
 EOF
 }
@@ -429,6 +436,45 @@ issue_automation() {
   detail "$APP_SLUG (intake, dispatch): https://github.com/apps/$APP_SLUG/installations/new"
 }
 
+deploy_access() {
+  step "Deploy access (GitOps repository)"
+  local repo="$OWNER/$NAME" title="$NAME deploy (write)" old_ids id
+
+  if [[ -z $GITOPS_REPO ]]; then
+    skip "FACTORY_GITOPS_REPO is empty"
+    return
+  fi
+  if gh secret list -R "$repo" --json name --jq '.[].name' | grep -qxF K3S_CLUSTER_DEPLOY_KEY; then
+    skip "secret K3S_CLUSTER_DEPLOY_KEY exists"
+    return
+  fi
+  if ! confirm "Will this project be deployed to the cluster? Then it gets a deploy key with write access to $GITOPS_REPO." y; then
+    skip "no deploy key. Run the script again to add it later."
+    return
+  fi
+  command -v ssh-keygen >/dev/null || die "'ssh-keygen' not found in PATH"
+  gh repo view "$GITOPS_REPO" >/dev/null 2>&1 || die "GitOps repository '$GITOPS_REPO' not found"
+
+  # A key with this title but no secret is left over from an aborted run.
+  # Its private half is gone, so it is useless: replace it.
+  old_ids=$(gh repo deploy-key list -R "$GITOPS_REPO" --json id,title \
+    | jq -r --arg t "$title" '.[] | select(.title == $t) | .id')
+  for id in $old_ids; do
+    gh repo deploy-key delete "$id" -R "$GITOPS_REPO"
+    detail "removed stale deploy key '$title' ($id)"
+  done
+
+  # The private key goes straight from a temporary file into the secret;
+  # the EXIT trap deletes it in every case.
+  KEY_DIR=$(mktemp -d)
+  ssh-keygen -q -t ed25519 -N "" -C "$title" -f "$KEY_DIR/key"
+  gh repo deploy-key add "$KEY_DIR/key.pub" --allow-write --title "$title" -R "$GITOPS_REPO" >/dev/null
+  gh secret set K3S_CLUSTER_DEPLOY_KEY -R "$repo" <"$KEY_DIR/key"
+  rm -rf -- "$KEY_DIR"
+  KEY_DIR=""
+  ok "deploy key '$title' on $GITOPS_REPO, secret K3S_CLUSTER_DEPLOY_KEY in $repo"
+}
+
 summary() {
   printf '\n%sProject ready%s\n' "$BOLD" "$RESET" >&2
   printf '  Repository  https://github.com/%s/%s\n' "$OWNER" "$NAME" >&2
@@ -450,6 +496,7 @@ main() {
   commit_and_push
   branch_protection
   issue_automation
+  deploy_access
   summary
 }
 

@@ -92,6 +92,13 @@ on the repository. Its token is what makes the agent's pull requests and
 pushes trigger CI. The script cannot check app installations, so add the
 repository to both apps yourself (or give them access to all repositories).
 
+For projects deployed to the cluster, the script creates a deploy key with
+write access to the GitOps repository (`FACTORY_GITOPS_REPO`, default
+`streichnoah/k3s-cluster`) and stores its private half as secret
+`K3S_CLUSTER_DEPLOY_KEY`. The deploy job uses it to write the new image tag.
+One key per project, so each can be revoked on its own; the private key
+never stays on disk.
+
 ### Install on your machine
 
 ```sh
