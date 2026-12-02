@@ -12,19 +12,21 @@
 #   - commit status "agent-review": success when there are no findings,
 #     pending while findings are being fixed, failure once a human is needed,
 #     error if the review produced no verdict
-#   - follow-ups (concerns outside the PR) become issues labeled "follow-up"
-#     and, with implement-follow-ups, also "claude", so the agent implements
-#     them. A follow-up found while reviewing a PR that itself implements a
-#     follow-up gets no "claude": depth 1, or review -> follow-up -> PR ->
-#     review -> follow-up ... never ends. The label is set with the factory
-#     app's token; a label set with GITHUB_TOKEN would not start the agent.
+#   - follow-ups become issues labeled "follow-up" and, with
+#     implement-follow-ups, also "claude", so the agent implements them. A
+#     follow-up is only an acceptance criterion of the issue that cannot be
+#     met within this ticket (core:pr-review); small things are no follow-up.
+#     A PR that implements a follow-up creates no follow-up issues at all;
+#     they become notes in the comment, so the chain ends after one step. The
+#     label is set with the factory app's token; a label set with
+#     GITHUB_TOKEN would not start the agent.
 #
 # After MAX_ROUNDS fix rounds with findings left, the PR gets the label
 # "needs-human". Rounds are counted from the workflow's own marker comments.
 #
 # Convergence: a re-review gets the previous findings, checks them first and
 # marks each finding as previous or new. New minor findings then become
-# follow-up issues instead of blocking; unfixed previous findings and new
+# notes in the comment instead of blocking; unfixed previous findings and new
 # major or critical ones still block. Without this, a large PR collected two
 # new minor nits in every round and never finished (factory-test-2 #45).
 #
@@ -97,7 +99,7 @@ on:
         type: boolean
         default: true
       implement-follow-ups:
-        description: Label new follow-up issues "claude" so the agent implements them (not for follow-ups of a follow-up).
+        description: Label new follow-up issues "claude" so the agent implements them.
         type: boolean
         default: true
     secrets:
@@ -303,46 +305,53 @@ jobs:
             exit 1
           fi
 
-          # Converge: on a re-review, new minor findings become follow-up issues
-          # instead of blocking, or every round finds two new nits on a large PR
-          # (factory-test-2 #45). Unfixed previous findings and new major or
-          # critical ones still block.
+          # Converge: on a re-review, new minor findings no longer block; they
+          # are listed as notes in the comment, without an issue. Otherwise
+          # every round finds two new nits on a large PR (factory-test-2 #45).
+          # Unfixed previous findings and new major or critical ones still block.
+          RESULT=$(jq '.notes = []' <<<"$RESULT")
           if [[ $REREVIEW == true ]]; then
             RESULT=$(jq '
               ([.findings[] | select(.severity == "minor" and (.previous | not))]) as $demoted
               | .findings |= map(select(.severity != "minor" or .previous))
-              | .follow_ups += [$demoted[] | {
-                  title: ("Review note: " + (.message | split(". ")[0] | .[0:90])),
-                  body: ("`\(.file):\(.line)` (\(.area)): \(.message)\n\nFound as a new minor point in a re-review; it does not block the merge.")
-                }]' <<<"$RESULT")
+              | .notes += [$demoted[] | "`\(.file):\(.line)` (\(.area)): \(.message)"]' <<<"$RESULT")
           fi
 
-          # Follow-ups become issues; an open issue with the same title is reused.
-          gh label create follow-up -R "$REPO" --color c5def5 \
-            --description "Found during review, outside the pull request" 2>/dev/null || true
-
-          # New follow-ups get "claude" (agent implements them), unless this PR
-          # implements a follow-up itself: depth 1, no endless chain. The PR's
-          # issue comes from "Closes #n", else from the branch name issue-<n>-.
-          # Fail closed: if a lookup fails, no follow-up gets "claude".
-          implement=false
-          if [[ -n $APP_TOKEN ]] &&
-            issues=$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
-              --jq '.closingIssuesReferences[].number'); then
-            implement=true
+          # A PR that implements a follow-up creates no follow-ups at all, or
+          # review -> follow-up -> PR -> review -> follow-up ... never ends; its
+          # follow-ups become notes. The PR's issue comes from "Closes #n", else
+          # from the branch name issue-<n>-. If a lookup fails, follow-ups are
+          # still created but get no "claude" label (fail closed).
+          from_follow_up=unknown
+          if issues=$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
+            --jq '.closingIssuesReferences[].number'); then
+            from_follow_up=false
             if [[ -z $issues && $BRANCH =~ issue-([0-9]+)- ]]; then
               issues=${BASH_REMATCH[1]}
             fi
             for n in $issues; do
               if ! is_follow_up=$(gh api "repos/$REPO/issues/$n" \
                 --jq 'any(.labels[]; .name == "follow-up")'); then
-                implement=false
-                echo "::warning::Could not read the labels of #$n; new follow-ups get no claude label."
-              elif [[ $is_follow_up != false ]]; then
-                implement=false
-                echo "PR #$PR implements follow-up #$n; its own follow-ups wait for a human."
+                from_follow_up=unknown
+                echo "::warning::Could not read the labels of #$n."
+              elif [[ $is_follow_up == true ]]; then
+                from_follow_up=true
+                break
               fi
             done
+          fi
+          if [[ $from_follow_up == true ]]; then
+            echo "PR #$PR implements follow-up #$n; its follow-ups become notes, not issues."
+            RESULT=$(jq '.notes += [.follow_ups[] | "Follow-up not created: \(.title)"] | .follow_ups = []' <<<"$RESULT")
+          fi
+
+          # Follow-ups become issues; an open issue with the same title is reused.
+          # New ones get "claude" with the app token so the agent implements them.
+          gh label create follow-up -R "$REPO" --color c5def5 \
+            --description "Acceptance criterion that did not fit its ticket" 2>/dev/null || true
+          implement=false
+          if [[ -n $APP_TOKEN && $from_follow_up == false ]]; then
+            implement=true
           fi
           follow_ups=""
           while IFS= read -r item; do
@@ -376,6 +385,8 @@ jobs:
                     | join("\n")) + "\n\n"
                end)
             + (if $fu == "" then "" else "**Follow-ups** (separate issues, not blocking):\n\($fu)\n" end)
+            + (if (.notes | length) == 0 then ""
+               else "**Notes** (not blocking, no issue):\n" + ([.notes[] | "- \(gsub("\n"; " "))"] | join("\n")) + "\n\n" end)
             + "Reviewed commit `\($sha[0:7])`.\n\n<!-- agent-review sha=\($sha) verdict=\(tojson | gsub("--"; "-\\u002d")) -->"
           ' <<<"$RESULT")
           gh pr comment "$PR" -R "$REPO" --body "$body"
