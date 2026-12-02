@@ -43,7 +43,8 @@ FROM base AS build
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN pnpm build
+# public/ may be missing: git does not track empty folders
+RUN mkdir -p public && pnpm build
 
 FROM node:24-slim AS runtime
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
@@ -62,4 +63,4 @@ Always present. At least: `.git`, `node_modules`, `.next`, `coverage`, `.env`, `
 
 ## Check
 
-Before committing: `docker build -t app .` succeeds, and `docker run --rm -p 3000:3000 app` serves the start page.
+Before committing, build from a clean checkout, not the working tree (untracked or empty folders exist only locally): `git clone . /tmp/app && docker build -t app /tmp/app` succeeds, and `docker run --rm -p 3000:3000 app` serves the start page.
