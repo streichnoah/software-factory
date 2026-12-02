@@ -47,6 +47,7 @@ the agent fixes every finding in a loop. So:
 - Accessible: labels for inputs, buttons for actions, keyboard reachable, sufficient contrast, meaningful alt texts.
 - Destructive actions are clearly labeled and hard to trigger by accident.
 - Layout works on small screens.
+- If the `app-design` and `web-design-guidelines` skills are available (web plugin), check UI changes against them: a deviation from the shared design is a `ui-ux` finding.
 
 **Performance**
 - No N+1 queries, unbounded lists or missing pagination.
