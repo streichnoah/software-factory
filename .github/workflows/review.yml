@@ -13,6 +13,11 @@
 #     pending while findings are being fixed, failure once a human is needed,
 #     error if the review produced no verdict
 #   - follow-ups (concerns outside the PR) become issues labeled "follow-up"
+#     and, with implement-follow-ups, also "claude", so the agent implements
+#     them. A follow-up found while reviewing a PR that itself implements a
+#     follow-up gets no "claude": depth 1, or review -> follow-up -> PR ->
+#     review -> follow-up ... never ends. The label is set with the factory
+#     app's token; a label set with GITHUB_TOKEN would not start the agent.
 #
 # After MAX_ROUNDS fix rounds with findings left, the PR gets the label
 # "needs-human". Rounds are counted from the workflow's own marker comments.
@@ -91,12 +96,16 @@ on:
         description: Merge PRs with green CI and no findings, unless a human-only path changed.
         type: boolean
         default: true
+      implement-follow-ups:
+        description: Label new follow-up issues "claude" so the agent implements them (not for follow-ups of a follow-up).
+        type: boolean
+        default: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
         required: true
       FACTORY_APP_PRIVATE_KEY:
-        description: Private key of the factory GitHub App (merges with its token).
+        description: Private key of the factory GitHub App (merges and labels follow-ups with its token).
         required: true
 
 permissions:
@@ -257,11 +266,24 @@ jobs:
           kind: review
           number: ${{ steps.ctx.outputs.pr }}
 
+      # Labels set with GITHUB_TOKEN start no workflow, so new follow-ups get
+      # "claude" with the factory app's token.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        if: always() && steps.ctx.outputs.review == 'true' && inputs.implement-follow-ups
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+
       - name: Publish review
         id: publish
         if: always() && steps.ctx.outputs.review == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ steps.ctx.outputs.branch }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.ctx.outputs.pr }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -298,6 +320,30 @@ jobs:
           # Follow-ups become issues; an open issue with the same title is reused.
           gh label create follow-up -R "$REPO" --color c5def5 \
             --description "Found during review, outside the pull request" 2>/dev/null || true
+
+          # New follow-ups get "claude" (agent implements them), unless this PR
+          # implements a follow-up itself: depth 1, no endless chain. The PR's
+          # issue comes from "Closes #n", else from the branch name issue-<n>-.
+          # Fail closed: if a lookup fails, no follow-up gets "claude".
+          implement=false
+          if [[ -n $APP_TOKEN ]] &&
+            issues=$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
+              --jq '.closingIssuesReferences[].number'); then
+            implement=true
+            if [[ -z $issues && $BRANCH =~ issue-([0-9]+)- ]]; then
+              issues=${BASH_REMATCH[1]}
+            fi
+            for n in $issues; do
+              if ! is_follow_up=$(gh api "repos/$REPO/issues/$n" \
+                --jq 'any(.labels[]; .name == "follow-up")'); then
+                implement=false
+                echo "::warning::Could not read the labels of #$n; new follow-ups get no claude label."
+              elif [[ $is_follow_up != false ]]; then
+                implement=false
+                echo "PR #$PR implements follow-up #$n; its own follow-ups wait for a human."
+              fi
+            done
+          fi
           follow_ups=""
           while IFS= read -r item; do
             [[ -n $item ]] || continue
@@ -309,6 +355,10 @@ jobs:
               url=$(gh issue create -R "$REPO" --label follow-up --title "$title" \
                 --body "$(jq -r .body <<<"$item")"$'\n\n'"Found while reviewing #$PR.")
               number=${url##*/}
+              if [[ $implement == true ]]; then
+                GH_TOKEN=$APP_TOKEN gh api "repos/$REPO/issues/$number/labels" -f 'labels[]=claude' >/dev/null ||
+                  echo "::warning::Could not label follow-up #$number with claude."
+              fi
             fi
             follow_ups+="- #$number $title"$'\n'
           done < <(jq -c '.follow_ups[]?' <<<"$RESULT")
