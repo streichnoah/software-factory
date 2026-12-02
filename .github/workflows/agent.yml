@@ -104,6 +104,11 @@ jobs:
       - if: hashFiles('package.json') != ''
         run: pnpm install --frozen-lockfile
 
+      # Same plugins as a local session: enabledPlugins of the project.
+      - name: Factory plugins of the project
+        id: plugins
+        uses: streichnoah/software-factory/.github/actions/plugins@main
+
       - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -112,7 +117,7 @@ jobs:
           branch_prefix: ${{ contains(github.event.issue.labels.*.name, 'bug') && 'bugfix/' || 'feature/' }}
           branch_name_template: "{{prefix}}issue-{{entityNumber}}-{{description}}"
           plugin_marketplaces: https://github.com/streichnoah/software-factory.git
-          plugins: core@software-factory
+          plugins: ${{ steps.plugins.outputs.list }}
           # With allowed_bots the action does not use auto mode, so the allow
           # list must name everything the agent needs (the action adds its own
           # git commit/push tools).

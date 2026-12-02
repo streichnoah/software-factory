@@ -24,6 +24,7 @@ NAME=""
 DESCRIPTION=""
 STACK=""
 VISIBILITY=""
+WEB=""
 ASSUME_YES=0
 
 OWNER=""
@@ -31,7 +32,7 @@ DIR=""
 REPO_EXISTS=0
 KEY_DIR=""
 
-TOTAL_STEPS=10
+TOTAL_STEPS=11
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -83,6 +84,8 @@ Options:
   -s, --stack TEXT         Language and stack, e.g. "go" or "typescript, react"
       --public             Create a public repository
       --private            Create a private repository
+      --web / --no-web     Web app with a user interface: enable the plugin
+                           web@software-factory (default: guessed from the stack)
   -y, --yes                Never prompt: fail on missing values, commit without asking
   -h, --help               Show this help
 
@@ -147,6 +150,8 @@ parse_args() {
       -s|--stack)       [[ $# -ge 2 ]] || die "$1 needs a value"; STACK=$2; shift 2 ;;
       --public)         VISIBILITY=public; shift ;;
       --private)        VISIBILITY=private; shift ;;
+      --web)            WEB=yes; shift ;;
+      --no-web)         WEB=no; shift ;;
       -y|--yes)         ASSUME_YES=1; shift ;;
       -h|--help)        usage; exit 0 ;;
       -*)               die "unknown option: $1 (see --help)" ;;
@@ -286,9 +291,41 @@ ensure_marketplace() {
   fi
 }
 
+# Web apps get the web plugin (interface guidelines, shared design). It is
+# enabled in the project's settings, so local sessions and the CI agent
+# (which reads enabledPlugins) both load it.
+stack_plugins() {
+  step "Stack plugins"
+  local settings=$DIR/.claude/settings.json plugin="web@$MARKETPLACE_NAME" default=n
+
+  if jq -e --arg p "$plugin" '.enabledPlugins[$p] == true' "$settings" >/dev/null; then
+    skip "$plugin already enabled"
+    return
+  fi
+  if [[ -z $WEB ]]; then
+    [[ ${STACK,,} =~ (next|react|vue|svelte|astro|web|frontend|html|tailwind) ]] && default=y
+    if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then
+      WEB=$([[ $default == y ]] && echo yes || echo no)
+    elif confirm "Is this a web app with a user interface? (enables $plugin)" "$default"; then
+      WEB=yes
+    else
+      WEB=no
+    fi
+  fi
+  if [[ $WEB != yes ]]; then
+    skip "not a web app"
+    return
+  fi
+  local tmp
+  tmp=$(mktemp)
+  jq --arg p "$plugin" '.enabledPlugins[$p] = true' "$settings" >"$tmp" && mv "$tmp" "$settings"
+  ok "$plugin enabled"
+}
+
 install_plugins() {
   step "Install plugins"
-  local settings=$DIR/.claude/settings.json plugins plugin
+  local settings=$DIR/.claude/settings.json plugins plugin before
+  before=$(<"$settings")
   plugins=$(jq -r '.enabledPlugins // {} | to_entries[] | select(.value == true) | .key' "$settings")
   if [[ -z $plugins ]]; then
     skip "no plugins enabled in .claude/settings.json"
@@ -303,7 +340,7 @@ install_plugins() {
     ok "$plugin"
   done <<<"$plugins"
 
-  if ! git -C "$DIR" diff --quiet -- .claude/settings.json; then
+  if [[ $(<"$settings") != "$before" ]]; then
     warn ".claude/settings.json was changed by the installer, review it before committing"
   fi
 }
@@ -491,6 +528,7 @@ main() {
   create_repo
   clone_repo
   ensure_marketplace
+  stack_plugins
   install_plugins
   kickoff
   commit_and_push

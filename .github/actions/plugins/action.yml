@@ -1,0 +1,43 @@
+# Lists the factory plugins a project enables, for claude-code-action's
+# "plugins" input. Source of truth is the project's .claude/settings.json
+# (enabledPlugins), so the CI agent loads the same plugins as a local
+# session. Only plugins from the factory marketplace are taken; core is
+# always included.
+name: Factory plugins
+description: Newline-separated list of the factory plugins enabled in .claude/settings.json
+
+inputs:
+  marketplace:
+    description: Marketplace name.
+    default: software-factory
+  settings:
+    description: Path to the project's Claude settings.
+    default: .claude/settings.json
+
+outputs:
+  list:
+    description: Newline-separated plugin names, e.g. core@software-factory.
+    value: ${{ steps.list.outputs.list }}
+
+runs:
+  using: composite
+  steps:
+    - id: list
+      shell: bash
+      env:
+        MARKETPLACE: ${{ inputs.marketplace }}
+        SETTINGS: ${{ inputs.settings }}
+      run: |
+        enabled=""
+        if [[ -f $SETTINGS ]]; then
+          enabled=$(jq -r --arg m "@$MARKETPLACE" \
+            '.enabledPlugins // {} | to_entries[] | select(.value == true and (.key | endswith($m))) | .key' \
+            "$SETTINGS")
+        fi
+        list=$(printf '%s\n%s\n' "core@$MARKETPLACE" "$enabled" | sed '/^$/d' | sort -u)
+        echo "$list"
+        {
+          echo "list<<PLUGINS_EOF"
+          echo "$list"
+          echo "PLUGINS_EOF"
+        } >> "$GITHUB_OUTPUT"

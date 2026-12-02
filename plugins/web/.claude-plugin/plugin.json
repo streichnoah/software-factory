@@ -1,0 +1,8 @@
+{
+  "name": "web",
+  "description": "Skills for web apps with a user interface: interface guidelines and the shared design",
+  "author": {
+    "name": "Noah Streich"
+  },
+  "license": "MIT"
+}

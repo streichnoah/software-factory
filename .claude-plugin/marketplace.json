@@ -9,6 +9,11 @@
       "name": "core",
       "source": "./plugins/core",
       "description": "The base for every software project"
+    },
+    {
+      "name": "web",
+      "source": "./plugins/web",
+      "description": "For web apps with a user interface: interface guidelines and the shared design"
     }
   ]
 }

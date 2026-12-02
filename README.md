@@ -9,6 +9,7 @@ GitHub workflows I use across my projects.
 | Plugin | Description |
 |---|---|
 | `core` | Base plugin for every project. Skills: `git-conventions` (Conventional Commits 1.0.0, Conventional Branch 1.1.0, PR titles), `project-kickoff` (scaffolds a new project from a description), `pr-review` (security, UI/UX, performance and correctness review: blocking findings, non-blocking follow-ups, risk rating), `issue-intake` (turns an idea into issues with acceptance criteria and dependencies), `container-image` (Dockerfile and .dockerignore conventions for the release workflow). Hooks: `guard-git` blocks pushes to main/master, force pushes (`--force-with-lease` allowed) and `gh pr merge`; `guard-secrets` keeps `.env` files (templates like `.env.example` allowed), private keys and the environment's tokens out of Claude's context. |
+| `web` | For web apps with a user interface; `new-project.sh` enables it for web stacks (`--web`/`--no-web`). Skills: `web-design-guidelines` (Vercel's Web Interface Guidelines: accessibility, focus, forms, motion, performance; copied unchanged, see its `SOURCE.md`). |
 
 ## Stacks
 
@@ -73,6 +74,11 @@ jobs:
 
 The conventions a project must follow are documented at the top of each
 workflow file.
+
+The Claude workflows load the factory plugins the project enables in
+`.claude/settings.json` (`enabledPlugins`), through the composite action
+`.github/actions/plugins`. Locally and in CI, Claude works with the same
+plugins; `core` is always loaded, plugins from other marketplaces never.
 
 ## Usage
 
