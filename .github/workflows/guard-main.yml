@@ -46,8 +46,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The association between a merge commit and its PR can lag a few seconds.
-          sleep 10
+          # The association between a merge commit and its PR can lag; once it
+          # took longer than 10 s and two normal merges were reported
+          # (factory-test-2 #53, #55). Ask again for up to two minutes.
+          merged_pr() {
+            local sha=$1 n
+            for _ in $(seq 1 12); do
+              n=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)] | length')
+              [ "$n" -gt 0 ] && return 0
+              sleep 10
+            done
+            return 1
+          }
 
           violations=""
           while IFS=$'\t' read -r sha author message; do
@@ -57,9 +67,7 @@ jobs:
               echo "skip $sha (bootstrap commit)"
               continue
             fi
-            merged=$(gh api "repos/$REPO/commits/$sha/pulls" \
-              --jq '[.[] | select(.merged_at != null)] | length')
-            if [ "$merged" -eq 0 ]; then
+            if ! merged_pr "$sha"; then
               echo "::warning::$sha is not part of a merged pull request"
               violations+="| [\`${sha:0:7}\`](https://github.com/$REPO/commit/$sha) | $author | ${message} |"$'\n'
             else
