@@ -428,3 +428,18 @@ jobs:
           \`\`\`"
           fi
           echo "Merged PR #$PR."
+
+          # The ticket must close, or the dispatcher never frees the tickets it
+          # blocks. The PR closes it with "Closes #n"; if the description only
+          # says "Refs #n", close the ticket from the branch name (issue-<n>-).
+          # The app token makes the "closed" event start the dispatcher.
+          branch=$(jq -r .head.ref <<<"$pr")
+          if [[ $branch =~ (^|/)issue-([0-9]+)- ]]; then
+            issue=${BASH_REMATCH[2]}
+            state=$(gh issue view "$issue" -R "$REPO" --json state --jq .state 2>/dev/null || echo missing)
+            if [[ $state == OPEN ]]; then
+              gh issue close "$issue" -R "$REPO" --reason completed \
+                --comment "Completed by #$PR (merged automatically)."
+              echo "Closed issue #$issue."
+            fi
+          fi
