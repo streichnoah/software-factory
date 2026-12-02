@@ -1,0 +1,115 @@
+# Reusable deploy (GitOps): writes the released image tag into the GitOps
+# repository, Argo CD then rolls it out (it polls Git about every 3 minutes).
+#
+#   merge -> CI -> release (image :<sha> in GHCR) -> deploy (tag in GitOps repo) -> Argo CD
+#
+# Call it as a job in the project's ci.yml, after release. It is skipped
+# automatically whenever release is skipped (pull requests):
+#
+#   jobs:
+#     ...
+#     deploy:
+#       needs: release
+#       uses: streichnoah/software-factory/.github/workflows/deploy.yml@main
+#       with:
+#         image: ${{ needs.release.outputs.image }}
+#         tag: ${{ needs.release.outputs.tag }}
+#       secrets:
+#         K3S_CLUSTER_DEPLOY_KEY: ${{ secrets.K3S_CLUSTER_DEPLOY_KEY }}
+#
+# Conventions in the GitOps repository:
+#   - one folder per app, named like the project repository (input "app")
+#   - <app>/kustomization.yaml has an `images:` entry whose name is the app
+#     (the placeholder used in the Deployment); only newName/newTag change
+#
+# The deploy key (write access to the GitOps repository only, one per
+# project) is created by scripts/new-project.sh.
+
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image name without tag, e.g. ghcr.io/owner/app (release output "image").
+        type: string
+        required: true
+      tag:
+        description: Image tag to deploy (release output "tag").
+        type: string
+        required: true
+      app:
+        description: App folder in the GitOps repository and image placeholder name. Default is the repository name.
+        type: string
+        default: ""
+      gitops-repository:
+        description: GitOps repository synced by Argo CD.
+        type: string
+        default: streichnoah/k3s-cluster
+    secrets:
+      K3S_CLUSTER_DEPLOY_KEY:
+        description: Private SSH deploy key with write access to the GitOps repository.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Write tag to GitOps repository
+    runs-on: ubuntu-latest
+    # One deploy of this project at a time, in order: an older deploy never
+    # overtakes a newer one. Concurrency groups only apply within one
+    # repository; races with other apps are handled by the push retry below.
+    concurrency:
+      group: deploy-${{ inputs.gitops-repository }}
+      cancel-in-progress: false
+    env:
+      APP: ${{ inputs.app || github.event.repository.name }}
+      IMAGE: ${{ inputs.image }}
+      TAG: ${{ inputs.tag }}
+      GITOPS_REPOSITORY: ${{ inputs.gitops-repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.gitops-repository }}
+          ssh-key: ${{ secrets.K3S_CLUSTER_DEPLOY_KEY }}
+          path: gitops
+
+      - name: Set image tag
+        working-directory: gitops
+        run: |
+          if [[ ! -f "$APP/kustomization.yaml" ]]; then
+            echo "::error::$APP/kustomization.yaml not found in ${GITOPS_REPOSITORY}. Create the app folder first."
+            exit 1
+          fi
+          cd "$APP"
+          kustomize edit set image "${APP}=${IMAGE}:${TAG}"
+          # Fail here, not in Argo CD, if the result does not render.
+          kustomize build . >/dev/null
+          git diff --color=never
+
+      - name: Commit and push
+        working-directory: gitops
+        env:
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        run: |
+          if git diff --quiet; then
+            echo "$APP already runs ${TAG}, nothing to deploy."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898277+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "${APP}: deploy ${TAG::7}" -m "Source: ${SOURCE}"
+          # Other apps' deploys (or a push by hand) may land at the same
+          # time: rebase onto them and retry.
+          for attempt in 1 2 3; do
+            if git pull -q --rebase && git push -q; then
+              echo "### Deployed ${APP}" >> "$GITHUB_STEP_SUMMARY"
+              echo "\`${IMAGE}:${TAG}\` written to ${GITOPS_REPOSITORY} ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push failed (attempt ${attempt}/3), retrying."
+            sleep 5
+          done
+          exit 1

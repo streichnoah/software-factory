@@ -36,6 +36,7 @@ have to be built once per stack and agents work with known conventions.
 |---|---|---|
 | `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate |
 | `release-node.yml` | Web apps (Node, pnpm) | After green CI on `main`: builds `./Dockerfile` and pushes `ghcr.io/<owner>/<repo>:<commit-sha>` |
+| `deploy.yml` | Apps running in the cluster | After release: writes the new image tag into `<app>/kustomization.yaml` of the GitOps repository (`streichnoah/k3s-cluster`), Argo CD rolls it out |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
 | `fix-ci.yml` | Every project (included in the template) | When CI fails on a PR opened by the agent, Claude fixes it on the PR branch; after 2 attempts the PR gets the label `needs-human` |
 | `review.yml` | Every project (included in the template) | When CI passes on a PR opened by the agent, Claude reviews it with `core:pr-review`. Findings are fixed in a loop until a review has none (max. 3 rounds, then `needs-human`); follow-ups outside the PR become issues. With zero findings the PR is squash-merged by the factory app, unless it changes `.github/`, `.claude/` or secrets, which always go to the owner |
@@ -59,6 +60,15 @@ jobs:
       contents: read
       packages: write
     uses: streichnoah/software-factory/.github/workflows/release-node.yml@main
+
+  deploy:
+    needs: release
+    uses: streichnoah/software-factory/.github/workflows/deploy.yml@main
+    with:
+      image: ${{ needs.release.outputs.image }}
+      tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      K3S_CLUSTER_DEPLOY_KEY: ${{ secrets.K3S_CLUSTER_DEPLOY_KEY }}
 ```
 
 The conventions a project must follow are documented at the top of each
