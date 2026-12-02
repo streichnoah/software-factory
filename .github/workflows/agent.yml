@@ -103,6 +103,17 @@ jobs:
           cache: pnpm
       - if: hashFiles('package.json') != ''
         run: pnpm install --frozen-lockfile
+      # New project without package.json yet (first ticket scaffolds it): the
+      # agent still needs pnpm and Node to create package.json, the lockfile
+      # and .nvmrc, and to run lint, tests and build (budgetbook #3).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: hashFiles('package.json') == ''
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: hashFiles('package.json') == ''
+        with:
+          node-version: lts/*
 
       # Same plugins as a local session: enabledPlugins of the project.
       - name: Factory plugins of the project
