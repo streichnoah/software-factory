@@ -474,6 +474,24 @@ into CLAUDE.md (section "CI and release") so every agent follows it:
   skill; until it exists, release and deploy are skipped
 EOF
 )
+    if [[ $DEPLOY == yes ]]; then
+      contract+=$(cat <<'EOF'
+
+
+Runtime contract: the app runs as a container in the cluster, which is
+already set up for it. Write it into CLAUDE.md (section "Runtime"):
+- Next.js standalone build, port 3000, user 1000
+- read-only root filesystem; writable only /app/data (persistent volume)
+  and /app/.next/cache
+- DATABASE_PATH (env): file for persistent app data, e.g. SQLite; in the
+  cluster /app/data/<name>.db. Locally and in tests a path of its own or
+  in-memory. Never keep data that must survive only in memory.
+- SESSION_SECRET (env, random, set in the cluster): key for signing session
+  cookies or tokens
+- exactly one instance; migrate the schema on start (versioned, idempotent)
+EOF
+)
+    fi
   fi
   prompt=$(cat <<EOF
 Use the project-kickoff skill to scaffold this repository.
@@ -652,7 +670,10 @@ deploy_access() {
 
 # The app folder in the GitOps repository, from its template
 # templates/factory-app/ (placeholders __APP__, __OWNER__, __IMAGE__), plus
-# apps/<name>.yaml for Argo CD and the sealed pull secret ghcr-pull. The
+# apps/<name>.yaml for Argo CD and two sealed secrets: the pull secret
+# ghcr-pull and <name>-env with a random SESSION_SECRET. The template gives
+# every app the same runtime contract (volume /app/data, DATABASE_PATH,
+# SESSION_SECRET), so a later feature with data needs no infrastructure work. The
 # template lives in the GitOps repository, so domain and network details stay
 # out of the factory. Pushed straight to its main branch; Argo CD syncs it.
 cluster_app() {
@@ -721,6 +742,12 @@ cluster_app() {
     | kubeseal --format yaml >"$GITOPS_DIR/repo/$app/ghcr-pull.sealed.yaml"
   token=""
 
+  # Random session key; it never appears anywhere unsealed.
+  head -c 48 /dev/urandom | base64 -w0 \
+    | kubectl create secret generic "$app-env" -n "$app" --dry-run=client -o yaml \
+        --from-file=SESSION_SECRET=/dev/stdin \
+    | kubeseal --format yaml >"$GITOPS_DIR/repo/$app/$app-env.sealed.yaml"
+
   # Fail here, not in Argo CD, if the result does not render.
   kubectl kustomize "$GITOPS_DIR/repo/$app" >/dev/null
 
@@ -729,7 +756,7 @@ cluster_app() {
     -m "Source: https://github.com/$OWNER/$NAME"
   for attempt in 1 2 3; do
     if git -C "$GITOPS_DIR/repo" pull --quiet --rebase && git -C "$GITOPS_DIR/repo" push --quiet; then
-      ok "$app/ and apps/$app.yaml in $GITOPS_REPO, Argo CD syncs it; the pod waits for the first image"
+      ok "$app/ and apps/$app.yaml in $GITOPS_REPO (volume, secrets), Argo CD syncs it; the pod waits for the first image"
       return
     fi
     detail "push failed (attempt $attempt/3), retrying"

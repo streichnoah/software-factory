@@ -103,10 +103,20 @@ secrets `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and
 `SONAR_TOKEN` (optional), and with `--deploy` creates the deploy key for
 the GitOps repository and pushes the app there: `<name>/` from the GitOps
 repository's own template `templates/factory-app/` (placeholders `__APP__`,
-`__OWNER__`, `__IMAGE__`), `apps/<name>.yaml` for Argo CD and the pull
-secret `ghcr-pull`, sealed with `kubeseal` from a read-only GHCR token
-(`~/.config/factory/ghcr-pull-token` or asked for). Domain and network
-details stay in the GitOps repository.
+`__OWNER__`, `__IMAGE__`), `apps/<name>.yaml` for Argo CD and two secrets
+sealed with `kubeseal`: the pull secret `ghcr-pull` from a read-only GHCR
+token (`~/.config/factory/ghcr-pull-token` or asked for) and `<name>-env`
+with a random `SESSION_SECRET`. Domain and network details stay in the
+GitOps repository.
+
+Every deployed app gets the same runtime contract, also apps without data,
+so a later feature never needs infrastructure work. The kickoff writes it
+into the project's CLAUDE.md:
+
+- Next.js standalone, port 3000, user 1000, read-only root filesystem
+- persistent volume at `/app/data`, `DATABASE_PATH=/app/data/<name>.db`
+- `SESSION_SECRET` (random) for session cookies or tokens
+- exactly one instance (strategy `Recreate`), schema migrated on start
 
 Intake, dispatch and auto-merge use a GitHub App of your own (the "factory app",
 permissions: contents, issues and pull requests read/write, no webhook),
