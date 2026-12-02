@@ -183,7 +183,7 @@ jobs:
           # is exactly what Claude may run.
           claude_args: |
             --model ${{ inputs.model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*)"
           prompt: |
             CI failed on pull request #${{ steps.ctx.outputs.pr }} (branch `${{ steps.ctx.outputs.branch }}`), which you opened.
             This is automatic fix attempt ${{ steps.ctx.outputs.attempt }} of ${{ inputs.max-attempts }}.

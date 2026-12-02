@@ -17,6 +17,12 @@
 # After MAX_ROUNDS fix rounds with findings left, the PR gets the label
 # "needs-human". Rounds are counted from the workflow's own marker comments.
 #
+# Convergence: a re-review gets the previous findings, checks them first and
+# marks each finding as previous or new. New minor findings then become
+# follow-up issues instead of blocking; unfixed previous findings and new
+# major or critical ones still block. Without this, a large PR collected two
+# new minor nits in every round and never finished (factory-test-2 #45).
+#
 # Auto-merge (M11): a PR whose CI is green and whose review has no findings
 # is squash-merged with the factory GitHub App's token, so the merge starts
 # CI on main and frees queued issues (dispatch.yml). It goes to a human
@@ -160,6 +166,19 @@ jobs:
           gh issue list -R "$REPO" --label follow-up --state open --limit 100 \
             --json number,title --jq '.[] | "- #\(.number) \(.title)"' > "$RUNNER_TEMP/follow-ups.md" 2>/dev/null || true
 
+          # Re-review: the findings of the last review of this PR. The reviewer
+          # checks them first; new minor findings no longer block (see Publish).
+          last=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.body | contains("<!-- agent-review sha=")) | .body' |
+            sed -n 's/.*<!-- agent-review sha=[0-9a-f]* verdict=\(.*\) -->.*/\1/p' | tail -n 1)
+          if [[ -n $last ]] && jq -e '.findings | length > 0' <<<"$last" >/dev/null 2>&1; then
+            rereview=true
+            jq -r '.findings[] | "- [\(.severity)] \(.file):\(.line) (\(.area)): \(.message)"' <<<"$last" > "$RUNNER_TEMP/previous.md"
+          else
+            rereview=false
+            : > "$RUNNER_TEMP/previous.md"
+          fi
+
           {
             echo "review=true"
             echo "pr=$PR"
@@ -168,6 +187,10 @@ jobs:
             echo "known<<EOF_KNOWN"
             cat "$RUNNER_TEMP/follow-ups.md"
             echo "EOF_KNOWN"
+            echo "rereview=$rereview"
+            echo "previous<<EOF_PREVIOUS"
+            cat "$RUNNER_TEMP/previous.md"
+            echo "EOF_PREVIOUS"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,7 +230,7 @@ jobs:
           claude_args: |
             --model ${{ inputs.review-model }}
             --allowedTools "Read,Glob,Grep,Skill,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh issue view:*)"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["risk","summary","findings","follow_ups"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","area","file","line","message"],"properties":{"severity":{"type":"string","enum":["critical","major","minor"]},"area":{"type":"string","enum":["security","ui-ux","performance","correctness"]},"file":{"type":"string"},"line":{"type":"integer"},"message":{"type":"string"}}}},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["risk","summary","findings","follow_ups"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","area","file","line","message","previous"],"properties":{"previous":{"type":"boolean"},"severity":{"type":"string","enum":["critical","major","minor"]},"area":{"type":"string","enum":["security","ui-ux","performance","correctness"]},"file":{"type":"string"},"line":{"type":"integer"},"message":{"type":"string"}}}},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
           prompt: |
             Review pull request #${{ steps.ctx.outputs.pr }} in ${{ github.repository }}.
             The checkout is at the PR's head commit; compare against origin/${{ steps.ctx.outputs.base }} with `git diff origin/${{ steps.ctx.outputs.base }}...HEAD`.
@@ -217,6 +240,11 @@ jobs:
 
             Open follow-up issues (already known, do not report them again):
             ${{ steps.ctx.outputs.known || '- none' }}
+
+            Findings of the previous review of this PR, which the agent has tried to fix (empty on the first review):
+            ${{ steps.ctx.outputs.previous || '- none' }}
+
+            If there are previous findings, this is a re-review: first check each of them against the current code and report every one that is not fully fixed again, with "previous": true. Then review the rest of the change as usual and report anything new with "previous": false. On a first review every finding has "previous": false.
 
             Load the core:pr-review skill with the Skill tool and follow it.
             Do not change any files. Return the risk, a one-paragraph summary, the findings and the follow-ups.
@@ -238,6 +266,7 @@ jobs:
           PR: ${{ steps.ctx.outputs.pr }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
+          REREVIEW: ${{ steps.ctx.outputs.rereview }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MAX: ${{ inputs.max-rounds }}
         run: |
@@ -250,6 +279,20 @@ jobs:
             status error "Review produced no verdict"
             echo "No structured output from the review." >&2
             exit 1
+          fi
+
+          # Converge: on a re-review, new minor findings become follow-up issues
+          # instead of blocking, or every round finds two new nits on a large PR
+          # (factory-test-2 #45). Unfixed previous findings and new major or
+          # critical ones still block.
+          if [[ $REREVIEW == true ]]; then
+            RESULT=$(jq '
+              ([.findings[] | select(.severity == "minor" and (.previous | not))]) as $demoted
+              | .findings |= map(select(.severity != "minor" or .previous))
+              | .follow_ups += [$demoted[] | {
+                  title: ("Review note: " + (.message | split(". ")[0] | .[0:90])),
+                  body: ("`\(.file):\(.line)` (\(.area)): \(.message)\n\nFound as a new minor point in a re-review; it does not block the merge.")
+                }]' <<<"$RESULT")
           fi
 
           # Follow-ups become issues; an open issue with the same title is reused.
@@ -378,7 +421,7 @@ jobs:
           show_full_output: ${{ runner.debug == '1' }}
           claude_args: |
             --model ${{ inputs.fix-model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
           prompt: |
             The automatic review of pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, found these problems.
             This is fix round ${{ needs.review.outputs.round }} of ${{ inputs.max-rounds }}; the pull request is only merged once a review finds nothing.
@@ -572,7 +615,7 @@ jobs:
           show_full_output: ${{ runner.debug == '1' }}
           claude_args: |
             --model ${{ inputs.fix-model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
           prompt: |
             Pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, passed CI and the review, but main has moved on and the branch conflicts with it.
             A merge of origin/main into the branch is already in progress in the working tree (conflicts: ${{ steps.start.outputs.conflicts }}). Do not abort it, do not rebase, do not reset.

@@ -128,7 +128,7 @@ jobs:
           # (it did not do so on its own) and open the PR itself.
           claude_args: |
             --model ${{ inputs.model }}
-            --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
+            --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
             --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. The pull request implements exactly this issue, so its description always contains the line 'Closes #<number of the issue you implement>', never only 'Refs': the issue has to close on merge, or the tickets it blocks never start. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
           # Claude's messages are hidden by default because tool output may
           # contain secrets. Re-running a job with debug logging
