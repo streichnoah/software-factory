@@ -1,15 +1,20 @@
-# Reusable workflow: after every push to main, find the open agent pull
+# Reusable workflow: after every change to main, find the open agent pull
 # requests that now conflict with main and resolve each of them
 # (resolve-conflicts.yml). A PR with conflicts gets no pull_request
 # workflows, so without this a merge strands every parallel PR that still
 # needed CI or a fix round (vitals #14-#16). The watchdog starts it by hand
 # (workflow_dispatch) for a conflicting PR that hangs.
 #
+# It starts when CI on main completes, not on the push itself:
+# claude-code-action rejects push events ("Unsupported event type: push").
+# By then GitHub has also computed the PRs' mergeability.
+#
 # Caller example (in the project repository):
 #
 #   on:
-#     push:
-#       branches: [main]
+#     workflow_run:
+#       workflows: [CI]
+#       types: [completed]
 #     workflow_dispatch:
 #
 #   permissions:
@@ -50,6 +55,10 @@ permissions:
 
 jobs:
   find:
+    # Only CI runs of pushes to main; PR runs are the review's business.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # contents: read as well: in private repositories the REST API answers
@@ -87,7 +96,7 @@ jobs:
 
   resolve:
     needs: find
-    if: needs.find.outputs.prs != '[]'
+    if: needs.find.outputs.prs != '' && needs.find.outputs.prs != '[]'
     strategy:
       fail-fast: false
       matrix:

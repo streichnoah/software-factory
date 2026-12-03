@@ -591,21 +591,32 @@ jobs:
           fi
 
           # Parallel tickets touch the same files, so main may have moved on.
-          # GitHub computes mergeability in the background: wait for it.
-          mergeable=null
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            mergeable=$(gh api "repos/$REPO/pulls/$PR" --jq .mergeable)
-            [[ $mergeable != null ]] && break
-            sleep 3
+          # GitHub computes mergeability in the background: wait for it. Two
+          # PRs merged in the same second fail with "Base branch was modified"
+          # (vitals #14); then wait for the new mergeability and try again.
+          merged=false
+          for attempt in 1 2 3; do
+            mergeable=null
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              mergeable=$(gh api "repos/$REPO/pulls/$PR" --jq .mergeable)
+              [[ $mergeable != null ]] && break
+              sleep 3
+            done
+            if [[ $mergeable == false ]]; then
+              # resolve-conflicts.yml counts the attempts and hands over.
+              echo "PR #$PR conflicts with main."
+              echo "conflict=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if out=$(gh pr merge "$PR" -R "$REPO" --squash --delete-branch --match-head-commit "$HEAD_SHA" 2>&1); then
+              merged=true
+              break
+            fi
+            grep -q 'Base branch was modified' <<<"$out" || break
+            echo "Attempt $attempt: main moved on during the merge, trying again."
+            sleep 10
           done
-          if [[ $mergeable == false ]]; then
-            # resolve-conflicts.yml counts the attempts and hands over.
-            echo "PR #$PR conflicts with main."
-            echo "conflict=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! out=$(gh pr merge "$PR" -R "$REPO" --squash --delete-branch --match-head-commit "$HEAD_SHA" 2>&1); then
+          if [[ $merged != true ]]; then
             handover "Automatic merge failed, a human has to look:
           \`\`\`
           $out

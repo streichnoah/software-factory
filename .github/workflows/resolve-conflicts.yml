@@ -173,8 +173,9 @@ jobs:
         id: claude
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The run was started by the agent's push (review.yml), the factory
-          # app's merge to main (conflicts.yml) or the watchdog (GITHUB_TOKEN).
+          # The run was started by the agent's push (review.yml), CI on main
+          # after the factory app's merge (conflicts.yml) or the watchdog
+          # (GITHUB_TOKEN). Never by a push event: the action rejects those.
           allowed_bots: claude,streichnoah-factory-bot,github-actions
           plugin_marketplaces: https://github.com/streichnoah/software-factory.git
           plugins: ${{ steps.plugins.outputs.list }}
