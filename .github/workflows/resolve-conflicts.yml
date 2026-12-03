@@ -54,7 +54,10 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # contents: read as well: in private repositories the REST API answers
+    # "Resource not accessible" for a pull request without it.
     permissions:
+      contents: read
       pull-requests: write
       issues: write
     outputs:
@@ -83,9 +86,10 @@ jobs:
           pr=null
           for _ in $(seq 1 20); do
             pr=$(gh api "repos/$REPO/pulls/$PR")
-            [[ $(jq -r .mergeable <<<"$pr") != null ]] && break
+            [[ $(jq -r .mergeable <<<"$pr") == @(true|false) ]] && break
             sleep 3
           done
+          [[ $(jq -r .mergeable <<<"$pr") == @(true|false) ]] || { echo "::error::Could not read PR #$PR."; exit 1; }
           [[ $(jq -r .state <<<"$pr") == open ]] || stop "PR #$PR is not open."
           [[ $(jq -r .user.login <<<"$pr") == "claude[bot]" ]] || stop "PR #$PR was not opened by the agent."
           [[ $(jq -r .head.repo.full_name <<<"$pr") == "$REPO" ]] || stop "PR #$PR comes from a fork."

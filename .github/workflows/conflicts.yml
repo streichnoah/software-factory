@@ -52,7 +52,10 @@ jobs:
   find:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # contents: read as well: in private repositories the REST API answers
+    # "Resource not accessible" for a pull request without it.
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       prs: ${{ steps.find.outputs.prs }}
@@ -71,9 +74,10 @@ jobs:
             state=null
             for _ in $(seq 1 20); do
               state=$(gh api "repos/$REPO/pulls/$n" --jq .mergeable)
-              [[ $state != null ]] && break
+              [[ $state == true || $state == false ]] && break
               sleep 3
             done
+            [[ $state == true || $state == false ]] || { echo "::error::Could not read the mergeability of #$n."; exit 1; }
             echo "#$n mergeable: $state"
             [[ $state == false ]] && conflicting+=("$n")
           done
