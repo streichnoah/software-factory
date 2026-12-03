@@ -35,7 +35,9 @@
 # CI on main and frees queued issues (dispatch.yml). It goes to a human
 # instead (label "needs-human", comment with the reason) when it changes
 # guard rails or secrets: .github/, .claude/, .env files, keys, files with
-# "secret" in the path. This is a fixed path rule, not the model's call; the
+# "secret" in the path. Env templates (.env.example, .env.sample,
+# .env.template, .env.dist) hold no secrets and merge like other files, as in
+# the guard-secrets hook. This is a fixed path rule, not the model's call; the
 # app also lacks the workflows permission, so GitHub itself refuses to merge
 # workflow changes.
 #
@@ -571,8 +573,14 @@ jobs:
           fi
 
           # Human-only paths: guard rails (workflows, agent settings) and secrets.
-          sensitive=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' |
-            grep -Ei '^\.github/|^\.claude/|(^|/)\.env|\.(pem|key|p12|pfx)$|secret' || true)
+          # Env templates are not secrets, but only the .env rule exempts them:
+          # .github/.env.example still goes to the owner.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+          sensitive=$( {
+            grep -Ei '^\.github/|^\.claude/|\.(pem|key|p12|pfx)$|secret' <<<"$files" || true
+            grep -Ei '(^|/)\.env' <<<"$files" |
+              grep -Eiv '(^|/)\.env\.(example|sample|template|dist)$' || true
+          } | sort -u)
           if [[ -n $sensitive ]]; then
             # shellcheck disable=SC2016 # backticks are Markdown, not a command
             handover "Ready to merge: CI is green and the review has no findings. It changes files that always need the owner's review, so it was not merged automatically:
