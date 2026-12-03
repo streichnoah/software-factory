@@ -120,7 +120,10 @@ jobs:
               while IFS=$'\t' read -r job name; do
                 echo "### Failed job: $name"
                 echo '```'
-                gh api "repos/$REPO/actions/jobs/$job/logs" | sed -E 's/^[0-9T:.-]+Z //' | tail -n 80
+                # Drop the post-job cleanup, so the last lines are the errors
+                # (and, for SonarQube, the list of new issues).
+                gh api "repos/$REPO/actions/jobs/$job/logs" | sed -E 's/^[0-9T:.-]+Z //' |
+                  sed '/^Post job cleanup\.$/,$d' | tail -n 80
                 echo '```'
               done
             gh api "repos/$REPO/commits/$HEAD_SHA/check-runs" \

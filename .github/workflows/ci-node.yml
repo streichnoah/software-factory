@@ -128,3 +128,25 @@ jobs:
             -Dsonar.coverage.exclusions=**/*.config.ts,**/*.config.mjs,**/*.config.js,**/layout.tsx
             -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
             -Dsonar.qualitygate.wait=true
+
+      # The quality gate only says which condition failed ("Security Rating
+      # C"), not which code. Fix CI reads this job's log, so list the open
+      # issues and unreviewed security hotspots of this PR (or of the new code
+      # on a branch) here; without them Claude cannot fix the gate (vitals #23).
+      - name: List new SonarQube issues
+        if: failure() && env.SONAR_TOKEN != ''
+        env:
+          PROJECT: ${{ inputs.sonar-project-key || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          api() { curl -sf -u "$SONAR_TOKEN:" "https://sonarcloud.io/api/$1"; }
+          if [[ -n $PR ]]; then scope="pullRequest=$PR"; else scope="branch=$BRANCH&inNewCodePeriod=true"; fi
+          echo "### SonarQube issues on new code"
+          api "issues/search?componentKeys=$PROJECT&$scope&resolved=false&ps=100" |
+            jq -r '.issues[] | "- [\(.severity) \(.type)] \(.component | sub("^[^:]*:"; "")):\(.line // "-") \(.rule): \(.message)"' ||
+            echo "(could not read issues)"
+          echo "### SonarQube security hotspots to review"
+          api "hotspots/search?projectKey=$PROJECT&$scope&status=TO_REVIEW&ps=100" |
+            jq -r '.hotspots[] | "- [\(.vulnerabilityProbability)] \(.component | sub("^[^:]*:"; "")):\(.line // "-") \(.ruleKey): \(.message)"' ||
+            echo "(could not read hotspots)"
