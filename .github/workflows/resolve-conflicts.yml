@@ -197,7 +197,7 @@ jobs:
           show_full_output: ${{ runner.debug == '1' }}
           claude_args: |
             --model ${{ inputs.model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(docker:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
           prompt: |
             Pull request #${{ inputs.pr }} (branch `${{ needs.prepare.outputs.branch }}`), which you opened, conflicts with main because main has moved on.
             A merge of origin/main into the branch is already in progress in the working tree (conflicts: ${{ steps.start.outputs.conflicts }}). Do not abort it, do not rebase, do not reset.
@@ -216,10 +216,21 @@ jobs:
           kind: resolve-conflicts
           number: ${{ inputs.pr }}
 
+      # Usage limit reached: label "paused" instead of handing over; the
+      # watchdog re-runs the failed jobs after the reset.
+      - name: Pause on usage limit
+        id: limit
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/limit@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          number: ${{ inputs.pr }}
+          github-token: ${{ github.token }}
+
       # Without a new commit nothing starts CI and the review again, and the
       # PR would wait forever. Hand it over with the reason instead.
       - name: Hand over if nothing was pushed
-        if: always() && steps.claude.outcome != 'skipped'
+        if: always() && steps.claude.outcome != 'skipped' && steps.limit.outputs.limited != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

@@ -139,8 +139,8 @@ jobs:
           # (it did not do so on its own) and open the PR itself.
           claude_args: |
             --model ${{ inputs.model }}
-            --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
-            --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. The pull request implements exactly this issue, so its description always contains the line 'Closes #<number of the issue you implement>', never only 'Refs': the issue has to close on merge, or the tickets it blocks never start. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment. Never open a draft pull request. If you cannot meet every acceptance criterion, still open a normal pull request with what works and add a section '## Not done' to its description that names each missing criterion and why; a human takes it over from there."
+            --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(docker:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
+            --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. The pull request implements exactly this issue, so its description always contains the line 'Closes #<number of the issue you implement>', never only 'Refs': the issue has to close on merge, or the tickets it blocks never start. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment. Never open a draft pull request. If you cannot meet every acceptance criterion, still open a normal pull request with what works and add a section '## Not done' to its description that names each missing criterion and why; a human takes it over from there. '## Not done' is only for criteria you did not implement: a criterion that is implemented but could not be verified here goes under '## Testing', never under '## Not done'. Docker is available to build and run images."
           # Claude's messages are hidden by default because tool output may
           # contain secrets. Re-running a job with debug logging
           # (gh run rerun <id> --debug) shows them, e.g. to see API errors.
@@ -154,12 +154,23 @@ jobs:
           kind: agent
           number: ${{ github.event.issue.number || github.event.pull_request.number }}
 
+      # Usage limit reached: label "paused" instead of handing over; the
+      # watchdog re-runs the failed jobs after the reset.
+      - name: Pause on usage limit
+        id: limit
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/limit@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          number: ${{ github.event.issue.number || github.event.pull_request.number }}
+          github-token: ${{ github.token }}
+
       # Drafts are never merged and nobody notices them, so a draft becomes a
       # normal PR for a human. The same goes for a PR whose description says
       # what is not done. This does not rely on the agent following the
       # prompt: the workflow checks the PRs of the issue's branch itself.
       - name: Hand over drafts and incomplete pull requests
-        if: always() && github.event.issue.number && !github.event.issue.pull_request
+        if: always() && github.event.issue.number && !github.event.issue.pull_request && steps.limit.outputs.limited != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

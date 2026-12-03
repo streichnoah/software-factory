@@ -120,6 +120,17 @@ jobs:
           kind: intake
           number: ${{ github.event.issue.number }}
 
+      # Usage limit reached: label "paused" instead of handing over; the
+      # watchdog re-runs the failed jobs after the reset.
+      - name: Pause on usage limit
+        id: limit
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/limit@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          number: ${{ github.event.issue.number }}
+          github-token: ${{ github.token }}
+
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:

@@ -1,0 +1,68 @@
+# Pauses a factory step when Claude hit the subscription's usage limit,
+# instead of handing the work to a human. Workflows and local sessions share
+# one Claude subscription; when its limit is reached every run ends after a
+# few seconds without doing anything, sometimes even with conclusion
+# "success" (vitals #11). Only the result message tells.
+#
+# If the run's result is an error that mentions a limit, this step labels the
+# issue or pull request "paused", leaves a marker comment
+#   <!-- paused run=<run id> resume_after=<unix time> -->
+# and fails the job. The watchdog re-runs the failed jobs of that run after
+# resume_after (the reset time if the message names one, else 30 minutes),
+# so a paused step never counts as a failed attempt. Later steps that would
+# hand over check the output "limited".
+name: Claude usage limit
+description: Pause the issue or pull request when Claude hit its usage limit
+
+inputs:
+  execution-file:
+    description: The execution_file output of claude-code-action.
+    required: true
+  number:
+    description: Issue or pull request the run worked on.
+    required: true
+  github-token:
+    description: Token with issues write (comment and label).
+    required: true
+
+outputs:
+  limited:
+    description: '"true" if the run hit the usage limit and the item is paused.'
+    value: ${{ steps.check.outputs.limited }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        FILE: ${{ inputs.execution-file }}
+        NUMBER: ${{ inputs.number }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        echo "limited=false" >> "$GITHUB_OUTPUT"
+        [[ -n $FILE && -f $FILE && -n $NUMBER ]] || exit 0
+
+        # The last result message; only error results are inspected, so a
+        # normal answer that talks about limits never pauses anything.
+        message=$(jq -r '[.[] | select(.type == "result")] | last
+          | select(. != null and (.is_error == true or .subtype != "success"))
+          | (.result // .subtype // "") | tostring' "$FILE" 2>/dev/null || true)
+        [[ -n $message ]] || exit 0
+        echo "Claude ended with an error: ${message:0:300}"
+        grep -qiE 'usage limit|limit reached|hit your limit|rate.?limit|429|overloaded|quota' <<<"$message" || exit 0
+
+        # "…limit reached|1733238000" carries the reset time; otherwise retry later.
+        reset=$(grep -oE '\|[0-9]{10}' <<<"$message" | tr -d '|' | head -n 1 || true)
+        resume=$(( ${reset:-0} > $(date +%s) ? reset + 120 : $(date +%s) + 1800 ))
+
+        gh label create paused -R "$REPO" --color c2e0c6 \
+          --description "Waiting for the Claude usage limit to reset; the watchdog resumes it" 2>/dev/null || true
+        gh api "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=paused' >/dev/null
+        gh api "repos/$REPO/issues/$NUMBER/comments" -f body="<!-- paused run=$GITHUB_RUN_ID resume_after=$resume -->
+        Paused: Claude hit its usage limit ([run]($RUN_URL)). The watchdog re-runs this step after $(date -u -d "@$resume" '+%H:%M UTC'); nothing to do for you." >/dev/null
+        echo "limited=true" >> "$GITHUB_OUTPUT"
+        echo "::error::Claude usage limit reached; paused until $(date -u -d "@$resume" '+%H:%M UTC')."
+        exit 1

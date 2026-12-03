@@ -274,6 +274,17 @@ jobs:
           kind: review
           number: ${{ steps.ctx.outputs.pr }}
 
+      # Usage limit reached: label "paused" instead of handing over; the
+      # watchdog re-runs the failed jobs after the reset.
+      - name: Pause on usage limit
+        id: limit
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/limit@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          number: ${{ steps.ctx.outputs.pr }}
+          github-token: ${{ github.token }}
+
       # Labels set with GITHUB_TOKEN start no workflow, so new follow-ups get
       # "claude" with the factory app's token.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -287,7 +298,7 @@ jobs:
 
       - name: Publish review
         id: publish
-        if: always() && steps.ctx.outputs.review == 'true'
+        if: always() && steps.ctx.outputs.review == 'true' && steps.limit.outputs.limited != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
@@ -488,7 +499,7 @@ jobs:
           show_full_output: ${{ runner.debug == '1' }}
           claude_args: |
             --model ${{ inputs.fix-model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(docker:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
           prompt: |
             The automatic review of pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, found these problems.
             This is fix round ${{ needs.review.outputs.round }} of ${{ inputs.max-rounds }}; the pull request is only merged once a review finds nothing.
@@ -509,10 +520,21 @@ jobs:
           kind: review-fix
           number: ${{ needs.review.outputs.pr }}
 
+      # Usage limit reached: label "paused" instead of handing over; the
+      # watchdog re-runs the failed jobs after the reset.
+      - name: Pause on usage limit
+        id: limit
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: streichnoah/software-factory/.github/actions/limit@main
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          number: ${{ needs.review.outputs.pr }}
+          github-token: ${{ github.token }}
+
       # Without a new commit nothing starts CI and the review again, and the
       # PR would wait forever. Hand it over with the reason instead.
       - name: Hand over if nothing was pushed
-        if: always() && steps.claude.outcome != 'skipped'
+        if: always() && steps.claude.outcome != 'skipped' && steps.limit.outputs.limited != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

@@ -91,7 +91,7 @@ gh pr create --base main --title "<type>(<scope>): <description>" --body "<body>
 - Body, in this order:
   1. `## Summary`: what changed and why, 1 to 5 bullet points.
   2. `## Testing`: how it was verified, or what still needs verification.
-  3. `## Not done`, only if part of the issue could not be done: each missing acceptance criterion and why. The workflow then hands the PR to a human, so say exactly what is left.
+  3. `## Not done`, only if part of the issue was not implemented: each missing acceptance criterion and why. The workflow then hands the PR to a human, so say exactly what is left. Something implemented but not verified (e.g. a check you could not run) belongs under `## Testing`, not here.
   4. `Closes #<number>` on its own line, if the PR resolves an issue. Use `Refs #<number>` instead if it only does part of the work.
 - Never open a draft pull request (no `--draft`): drafts are never merged automatically and nobody notices them. Incomplete work is a normal pull request with a `## Not done` section.
 - One PR per issue. If a PR for the branch already exists, push to it instead of opening another.

@@ -18,6 +18,9 @@
 #     - "queued" and every blocker closed  -> "claude" (the dispatcher missed it)
 #     - "claude", no pull request ever     -> remove and add "claude" again
 #   Closed pull requests keep no "needs-human" label.
+#   Paused items (Claude usage limit, .github/actions/limit) are left alone by
+#   the rules above; after their resume_after time the watchdog removes
+#   "paused" and re-runs the failed jobs of the paused run.
 #
 # Each restart happens once per commit or issue (marker comment
 # "<!-- watchdog key=... -->"); if the same thing is stuck again, a human
@@ -129,6 +132,10 @@ check_pr() {
     echo "#$n: handed over to a human"
     return
   fi
+  if jq -e 'any(.labels[]; .name == "paused")' <<<"$pr" >/dev/null; then
+    echo "#$n: paused (usage limit)"
+    return
+  fi
 
   # Runs of this commit (CI, guard); review runs belong to main, they are
   # found through the agent-review status below.
@@ -235,7 +242,7 @@ branches=$(gh pr list -R "$REPO" --state all --limit 1000 --json headRefName --j
 while IFS= read -r issue; do
   [[ -n $issue ]] || continue
   n=$(jq -r .number <<<"$issue")
-  if jq -e 'any(.labels[]; .name == "queued" or .name == "needs-human" or .name == "idea")' <<<"$issue" >/dev/null; then
+  if jq -e 'any(.labels[]; .name == "queued" or .name == "needs-human" or .name == "idea" or .name == "paused")' <<<"$issue" >/dev/null; then
     continue
   fi
   if grep -Eq "(^|/)issue-$n-" <<<"$branches"; then
@@ -249,6 +256,31 @@ while IFS= read -r issue; do
   restart "$n" "agent-$n" "This ticket is labeled \`claude\`, but no pull request exists and nothing happened for $age min." relabel "$n"
 done < <(gh issue list -R "$REPO" --label claude --state open --limit 200 \
   --json number,labels,updatedAt --jq '.[] | tojson')
+
+echo "== Paused by the usage limit"
+while IFS= read -r n; do
+  [[ -n $n ]] || continue
+  marker=$(gh api --paginate "repos/$REPO/issues/$n/comments" \
+    --jq '.[] | select(.body | startswith("<!-- paused ")) | .body | split("\n")[0]' | tail -n 1)
+  run=$(sed -n 's/.*run=\([0-9][0-9]*\).*/\1/p' <<<"$marker")
+  resume=$(sed -n 's/.*resume_after=\([0-9][0-9]*\).*/\1/p' <<<"$marker")
+  if [[ -z $run || -z $resume ]]; then
+    handover "$n" "This item is labeled \`paused\`, but the watchdog found no pause marker to resume it from."
+    act gh api -X DELETE "repos/$REPO/issues/$n/labels/paused" >/dev/null
+    continue
+  fi
+  if ((now < resume)); then
+    echo "#$n: paused until $(date -u -d "@$resume" '+%H:%M UTC')"
+    continue
+  fi
+  log "#$n: usage limit should be reset, resuming run $run."
+  act gh api -X DELETE "repos/$REPO/issues/$n/labels/paused" >/dev/null
+  if act gh run rerun "$run" -R "$REPO" --failed; then
+    comment "$n" "**Watchdog:** Resuming after the usage limit: re-running the failed jobs of [run $run](https://github.com/$REPO/actions/runs/$run)."
+  else
+    handover "$n" "The watchdog could not re-run [run $run](https://github.com/$REPO/actions/runs/$run) after the usage limit."
+  fi
+done < <(gh api "search/issues?q=repo:$REPO+label:paused+state:open&per_page=100" --jq '.items[].number')
 
 echo "== Closed pull requests with needs-human"
 while IFS= read -r n; do
