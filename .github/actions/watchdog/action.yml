@@ -1,0 +1,35 @@
+# Restarts agent pull requests and tickets that stopped moving, once, and
+# hands them to a human if they get stuck again. The rules are documented
+# in watchdog.sh next to this file.
+name: Factory watchdog
+description: Restart stuck agent pull requests and tickets once, then hand them over
+
+inputs:
+  app-token:
+    description: Token of the factory GitHub App (reopens PRs and sets "claude", which start workflows).
+    required: true
+  github-token:
+    description: GITHUB_TOKEN with issues, pull-requests and actions write.
+    required: true
+  stale-minutes:
+    description: Minutes without any activity before something counts as stuck.
+    default: "90"
+  ci-workflow:
+    description: Name of the project's CI workflow.
+    default: CI
+  dry-run:
+    description: Only report what would be done.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        APP_TOKEN: ${{ inputs.app-token }}
+        STALE_MINUTES: ${{ inputs.stale-minutes }}
+        CI_WORKFLOW: ${{ inputs.ci-workflow }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: '"$GITHUB_ACTION_PATH/watchdog.sh"'

@@ -174,8 +174,9 @@ jobs:
         if: steps.ctx.outputs.fix == 'true'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The upstream CI run was started by the agent's own push.
-          allowed_bots: claude
+          # The upstream CI run was started by the agent's push, or by the
+          # factory app when the watchdog reopened a stuck PR (watchdog.yml).
+          allowed_bots: claude,streichnoah-factory-bot
           plugin_marketplaces: https://github.com/streichnoah/software-factory.git
           plugins: ${{ steps.plugins.outputs.list }}
           show_full_output: ${{ runner.debug == '1' }}

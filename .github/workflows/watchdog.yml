@@ -1,0 +1,93 @@
+# Reusable watchdog: every step of the factory starts from a GitHub event.
+# During GitHub incidents events get lost and do not come back, and a pull
+# request or ticket then waits silently forever. The watchdog runs on a
+# schedule, restarts what stopped moving once and hands it to a human if it
+# gets stuck again. Rules: .github/actions/watchdog/watchdog.sh.
+#
+# Restarting a PR means closing and reopening it with the factory app's
+# token, which starts CI again ("reopened"). Its CI, review and fix runs
+# then have the app as actor, so review.yml and fix-ci.yml allow it.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     schedule:
+#       - cron: "17 * * * *"
+#     workflow_dispatch:
+#       inputs:
+#         dry-run:
+#           description: Only report what would be done.
+#           type: boolean
+#           default: false
+#
+#   permissions:
+#     contents: read
+#     issues: write
+#     pull-requests: write
+#     actions: write
+#     statuses: read
+#
+#   jobs:
+#     watchdog:
+#       uses: streichnoah/software-factory/.github/workflows/watchdog.yml@main
+#       with:
+#         dry-run: ${{ inputs.dry-run || false }}
+#       secrets:
+#         FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+#
+# Prerequisites: repository variable FACTORY_APP_CLIENT_ID, secret
+# FACTORY_APP_PRIVATE_KEY, and the factory app installed on the repository.
+
+name: Watchdog
+
+on:
+  workflow_call:
+    inputs:
+      stale-minutes:
+        description: >-
+          Minutes without any activity before something counts as stuck. Longer
+          than the longest step (agent and fix runs time out after 60 min).
+        type: number
+        default: 90
+      ci-workflow:
+        description: Name of the project's CI workflow.
+        type: string
+        default: CI
+      dry-run:
+        description: Only report what would be done.
+        type: boolean
+        default: false
+    secrets:
+      FACTORY_APP_PRIVATE_KEY:
+        description: Private key of the factory GitHub App.
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  actions: write
+  statuses: read
+
+concurrency:
+  group: watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+      - uses: streichnoah/software-factory/.github/actions/watchdog@main
+        with:
+          app-token: ${{ steps.app.outputs.token }}
+          github-token: ${{ github.token }}
+          stale-minutes: ${{ inputs.stale-minutes }}
+          ci-workflow: ${{ inputs.ci-workflow }}
+          dry-run: ${{ inputs.dry-run }}
