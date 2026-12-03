@@ -16,8 +16,12 @@
 # "resolve-conflicts-<pr>" (cancel-in-progress: false): a later call then
 # finds the PR mergeable, or conflicting again with newer main.
 #
-# After max-rounds attempts (marker comments "conflict-resolve") the PR goes
-# to a human (label "needs-human").
+# Attempts are counted per state of main (marker comments
+# "<!-- conflict-resolve main=<sha> -->"): every merge of a parallel PR can
+# cause a new conflict, which is no failure of the previous resolution
+# (vitals #16 conflicted three times in a row, each time with a newer main).
+# The PR goes to a human (label "needs-human") after max-rounds attempts on
+# the same main, or after max-total attempts in all.
 
 name: Resolve conflicts
 
@@ -33,9 +37,13 @@ on:
         type: string
         default: claude-sonnet-5-5
       max-rounds:
-        description: Attempts per pull request before handing over to a human.
+        description: Attempts per pull request and state of main before handing over to a human.
         type: number
         default: 2
+      max-total:
+        description: Attempts per pull request in all, against any state of main.
+        type: number
+        default: 6
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token of the Claude subscription (claude setup-token).
@@ -48,7 +56,7 @@ permissions:
   id-token: write
 
 env:
-  MARKER: "<!-- conflict-resolve -->"
+  MARKER: "<!-- conflict-resolve"
 
 jobs:
   prepare:
@@ -72,6 +80,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr }}
           MAX: ${{ inputs.max-rounds }}
+          MAX_TOTAL: ${{ inputs.max-total }}
         run: |
           stop() { echo "$1"; echo "resolve=false" >> "$GITHUB_OUTPUT"; exit 0; }
           handover() {
@@ -98,15 +107,21 @@ jobs:
           fi
           [[ $(jq -r .mergeable <<<"$pr") == false ]] || stop "PR #$PR has no merge conflicts."
 
-          rounds=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq "[.[] | select(.body | contains(\"$MARKER\"))] | length" |
-            awk '{ s += $1 } END { print s + 0 }')
+          base=$(jq -r .base.ref <<<"$pr")
+          main=$(gh api "repos/$REPO/branches/$base" --jq .commit.sha)
+          markers=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.body | contains(\"$MARKER\")) | .body | split(\"\n\")[0]")
+          total=$(grep -c . <<<"$markers" || true)
+          rounds=$(grep -c -F "main=$main" <<<"$markers" || true)
           if (( rounds >= MAX )); then
-            handover "Merge conflicts with main remain after $rounds automatic attempts, a human has to resolve them. Label \`needs-human\`."
+            handover "Merge conflicts with \`$base\` (\`${main:0:7}\`) remain after $rounds automatic attempts, a human has to resolve them. Label \`needs-human\`."
+          fi
+          if (( total >= MAX_TOTAL )); then
+            handover "This branch has conflicted with \`$base\` $total times; a human should check whether it can still be merged. Label \`needs-human\`."
           fi
 
-          gh pr comment "$PR" -R "$REPO" --body "$MARKER
-          main has moved on and this branch conflicts with it, so no CI or review can run. Claude merges main into the branch and resolves the conflicts (attempt $((rounds + 1)) of $MAX); CI and the review then run again."
+          gh pr comment "$PR" -R "$REPO" --body "$MARKER main=$main -->
+          \`$base\` has moved on (\`${main:0:7}\`) and this branch conflicts with it, so no CI or review can run. Claude merges \`$base\` into the branch and resolves the conflicts (attempt $((rounds + 1)) of $MAX for this state of \`$base\`, $((total + 1)) of $MAX_TOTAL in all); CI and the review then run again."
           {
             echo "resolve=true"
             echo "branch=$(jq -r .head.ref <<<"$pr")"

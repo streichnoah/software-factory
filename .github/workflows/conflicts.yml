@@ -39,7 +39,7 @@ on:
         type: string
         default: claude-sonnet-5-5
       max-rounds:
-        description: Attempts per pull request before handing over to a human.
+        description: Attempts per pull request and state of main before handing over to a human.
         type: number
         default: 2
     secrets:
