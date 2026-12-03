@@ -47,6 +47,25 @@ request larger than roughly 400 changed lines.
   schemas, then all APIs, then all UI).
 - A ticket that needs another one merged first declares it in `depends_on`.
   Keep chains short; independent tickets run in parallel.
+- Parallel tickets must not edit the same lines. Tickets that are independent
+  in function often still add an entry to the same central list: the list of
+  database migrations, the navigation, global styles, a shared type or
+  config, a route or service registry. Merging one of them makes the others
+  conflict with `main`, and two migrations may even claim the same number.
+  Look for such lists before splitting (read the code, or plan them if the
+  project is new) and handle each one:
+  1. Preferred: make it extensible by files. The ticket that creates the list
+     (or an earlier ticket, e.g. the scaffold) builds it so that each feature
+     adds a new file instead of editing a shared one: one migration file per
+     feature, named with a timestamp instead of a running number; a
+     navigation entry file per feature that the menu collects; one style
+     file per feature. Put this in that ticket's scope and acceptance
+     criteria, and tell the feature tickets in `## Notes` to add their own
+     file.
+  2. Otherwise: chain the tickets that edit the list with `depends_on`, even
+     if they do not need each other's function.
+  Conflicts are still resolved automatically, but each resolution costs a
+  Claude run and can go wrong, so plan them away where it is cheap.
 - No ticket may leave `main` broken or half-visible to users. Hide unfinished
   parts behind the last ticket of a chain, not behind flags.
 - A bug report usually becomes one `bugfix` ticket. Add a separate ticket
