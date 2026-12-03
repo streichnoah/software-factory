@@ -17,6 +17,9 @@ MARKETPLACE_REPO="${FACTORY_MARKETPLACE_REPO:-streichnoah/software-factory}"
 APP_CLIENT_ID="${FACTORY_APP_CLIENT_ID:-Iv23liaYpnmuwBN3Q3K0}"
 APP_KEY_FILE="${FACTORY_APP_KEY_FILE:-$HOME/.config/factory/factory-bot.pem}"
 APP_SLUG="${FACTORY_APP_SLUG:-streichnoah-factory-bot}"
+# If APP_KEY_FILE does not exist: the newest key as GitHub names the download
+# (<app>.<date>.private-key.pem) in this directory.
+APP_KEY_DIR="${FACTORY_APP_KEY_DIR:-$HOME/.secrets}"
 # GitOps repository that Argo CD syncs. The project's deploy job writes the
 # new image tag there with its own deploy key. Empty: skip the deploy step.
 GITOPS_REPO="${FACTORY_GITOPS_REPO-streichnoah/k3s-cluster}"
@@ -38,7 +41,7 @@ REPO_EXISTS=0
 KEY_DIR=""
 GITOPS_DIR=""
 
-TOTAL_STEPS=13
+TOTAL_STEPS=15
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -112,6 +115,8 @@ Environment:
   FACTORY_MARKETPLACE_REPO  marketplace repo     (default: $MARKETPLACE_REPO)
   FACTORY_APP_CLIENT_ID     factory app client ID (default: $APP_CLIENT_ID)
   FACTORY_APP_KEY_FILE      factory app key file  (default: $APP_KEY_FILE)
+  FACTORY_APP_KEY_DIR       fallback for the key: newest $APP_SLUG.*.private-key.pem
+                            in this directory   (default: $APP_KEY_DIR)
   FACTORY_APP_SLUG          factory app name      (default: $APP_SLUG)
   FACTORY_GITOPS_REPO       GitOps repository     (default: $GITOPS_REPO, empty: no deploy)
   FACTORY_GHCR_TOKEN_FILE   GHCR read token file  (default: $GHCR_TOKEN_FILE, else asked)
@@ -238,6 +243,19 @@ plugin_installed_here() {
         'any(.[]; .id == $id and .projectPath == $path)' >/dev/null
 }
 
+# app_key_file -> prints the factory app key to use, or nothing
+app_key_file() {
+  if [[ -r $APP_KEY_FILE ]]; then
+    printf '%s\n' "$APP_KEY_FILE"
+    return
+  fi
+  # Dates in the file names (YYYY-MM-DD) sort chronologically.
+  local newest
+  newest=$(find "$APP_KEY_DIR" -maxdepth 1 -name "$APP_SLUG.*.private-key.pem" -readable 2>/dev/null | sort | tail -n 1)
+  [[ -n $newest ]] && printf '%s\n' "$newest"
+  return 0
+}
+
 # ---------------------------------------------------------------- steps
 
 preflight() {
@@ -356,6 +374,27 @@ stack_plugins() {
   tmp=$(mktemp)
   jq --arg p "$plugin" '.enabledPlugins[$p] = true' "$settings" >"$tmp" && mv "$tmp" "$settings"
   ok "$plugin enabled"
+}
+
+# The template only reaches a project when it is created. A project from an
+# older template (resumed run) gets the callers that were added since, e.g.
+# watchdog.yml; existing files are never changed. Part of the bootstrap
+# commit, like ci.yml: changes to .github/ cannot come through the pipeline.
+template_workflows() {
+  step "Template workflows"
+  local names name added=0
+  names=$(gh api "repos/$TEMPLATE_REPO/contents/.github/workflows" \
+    --jq '.[] | select(.type == "file" and (.name | test("\\.ya?ml$"))) | .name')
+  mkdir -p "$DIR/.github/workflows"
+  while IFS= read -r name; do
+    [[ -n $name ]] || continue
+    [[ -e $DIR/.github/workflows/$name ]] && continue
+    gh api "repos/$TEMPLATE_REPO/contents/.github/workflows/$name" \
+      -H 'Accept: application/vnd.github.raw+json' >"$DIR/.github/workflows/$name"
+    ok "added .github/workflows/$name from $TEMPLATE_REPO"
+    added=$((added + 1))
+  done <<<"$names"
+  [[ $added -gt 0 ]] || skip "all template workflows present"
 }
 
 # Without ci.yml no CI runs, so no review and no merge: the pipeline starts
@@ -535,7 +574,8 @@ commit_and_push() {
 chore: scaffold project with project-kickoff
 
 Generate CLAUDE.md, README.md, .gitignore and the initial folder
-layout from the project description, and add the CI workflow.
+layout from the project description, and add the CI workflow and any
+factory workflows missing from the template copy.
 
 Factory-Bootstrap: true
 Co-Authored-By: Claude <noreply@anthropic.com>
@@ -560,7 +600,7 @@ branch_protection() {
 
 issue_automation() {
   step "Issue automation (labels, secrets, apps)"
-  local repo="$OWNER/$NAME" label name color desc
+  local repo="$OWNER/$NAME" label name color desc key
 
   # idea: intake input; claude: start the agent; queued: waits for blockers.
   # "bug" (bugfix/ prefix) is one of GitHub's default labels.
@@ -614,11 +654,12 @@ issue_automation() {
 
   if grep -qxF FACTORY_APP_PRIVATE_KEY <<<"$secrets"; then
     skip "secret FACTORY_APP_PRIVATE_KEY exists"
-  elif [[ -r $APP_KEY_FILE ]]; then
-    gh secret set FACTORY_APP_PRIVATE_KEY -R "$repo" <"$APP_KEY_FILE"
-    ok "secret FACTORY_APP_PRIVATE_KEY from $APP_KEY_FILE"
+  elif key=$(app_key_file) && [[ -n $key ]]; then
+    gh secret set FACTORY_APP_PRIVATE_KEY -R "$repo" <"$key"
+    ok "secret FACTORY_APP_PRIVATE_KEY from $key"
   else
-    warn "factory app key not found at $APP_KEY_FILE, intake and dispatch cannot run. Set it with:"
+    warn "factory app key not found at $APP_KEY_FILE or $APP_KEY_DIR/$APP_SLUG.*.private-key.pem,"
+    detail "intake, dispatch, merge and the watchdog cannot run. Set it with:"
     detail "gh secret set FACTORY_APP_PRIVATE_KEY -R $repo < /path/to/key.pem"
   fi
 
@@ -765,6 +806,53 @@ cluster_app() {
   die "could not push to $GITOPS_REPO"
 }
 
+# A dry run of the watchdog needs the factory app's key, its client ID and
+# its installation on the repository, the same as intake, dispatch and merge.
+# A user token cannot see app installations, so this run is the check.
+verify_factory_app() {
+  step "Check the factory app (watchdog dry run)"
+  local repo="$OWNER/$NAME" started id conclusion attempt
+
+  if [[ ! -f $DIR/.github/workflows/watchdog.yml ]]; then
+    skip "no watchdog workflow in the project"
+    return
+  fi
+  if ! gh secret list -R "$repo" --json name --jq '.[].name' | grep -qxF FACTORY_APP_PRIVATE_KEY; then
+    warn "secret FACTORY_APP_PRIVATE_KEY missing, nothing to check yet"
+    return
+  fi
+  if interactive && ! confirm "Is $APP_SLUG installed on $repo? Check with a watchdog dry run now?" y; then
+    skip "not checked. Later: gh workflow run watchdog.yml -R $repo -f dry-run=true"
+    return
+  fi
+
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # Right after the push GitHub may not know the workflow yet.
+  for attempt in {1..10}; do
+    gh workflow run watchdog.yml -R "$repo" -f dry-run=true >/dev/null 2>&1 && break
+    [[ $attempt -eq 10 ]] && { warn "could not start the watchdog workflow"; return; }
+    sleep 3
+  done
+  for attempt in {1..20}; do
+    id=$(gh run list -R "$repo" --workflow watchdog.yml --event workflow_dispatch --limit 5 \
+      --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$started\")][0].databaseId // empty")
+    [[ -n $id ]] && break
+    sleep 3
+  done
+  [[ -n $id ]] || { warn "watchdog run did not show up; check the Actions tab of $repo"; return; }
+
+  detail "https://github.com/$repo/actions/runs/$id"
+  gh run watch "$id" -R "$repo" --interval 5 >/dev/null 2>&1 || true
+  conclusion=$(gh run view "$id" -R "$repo" --json conclusion --jq .conclusion)
+  if [[ $conclusion == success ]]; then
+    ok "factory app works on $repo"
+  else
+    warn "watchdog dry run ended with '$conclusion'. Usually $APP_SLUG is not installed on $repo:"
+    detail "https://github.com/apps/$APP_SLUG/installations/new"
+    detail "then: gh workflow run watchdog.yml -R $repo -f dry-run=true"
+  fi
+}
+
 summary() {
   printf '\n%sProject ready%s\n' "$BOLD" "$RESET" >&2
   printf '  Repository  https://github.com/%s/%s\n' "$OWNER" "$NAME" >&2
@@ -782,6 +870,7 @@ main() {
   clone_repo
   ensure_marketplace
   stack_plugins
+  template_workflows
   ci_workflow
   install_plugins
   kickoff
@@ -790,6 +879,7 @@ main() {
   issue_automation
   deploy_access
   cluster_app
+  verify_factory_app
   summary
 }
 
