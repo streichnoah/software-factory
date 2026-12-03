@@ -42,11 +42,12 @@
 # workflow changes.
 #
 # Merge conflicts: parallel tickets often touch the same files. If main has
-# moved on and the PR conflicts with it, the job "resolve" merges main into
-# the branch (merge commit, no rebase, no force push) and Claude resolves the
-# conflicts; the push runs CI and the review again. After
-# max-conflict-rounds attempts (marker comments "conflict-resolve") the PR
-# goes to a human.
+# moved on and the PR conflicts with it, the job "resolve" calls
+# resolve-conflicts.yml: Claude merges main into the branch (merge commit, no
+# rebase, no force push) and resolves the conflicts; the push runs CI and the
+# review again. After max-conflict-rounds attempts (marker comments
+# "conflict-resolve") the PR goes to a human. PRs that start to conflict
+# during their fix rounds are handled by conflicts.yml after the push to main.
 #
 # Caller example (in the project repository):
 #
@@ -554,7 +555,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ needs.review.outputs.pr }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          MAX_CONFLICT_ROUNDS: ${{ inputs.max-conflict-rounds }}
         run: |
           handover() {
             gh label create needs-human -R "$REPO" --color d93f0b \
@@ -599,14 +599,8 @@ jobs:
             sleep 3
           done
           if [[ $mergeable == false ]]; then
-            rounds=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-              --jq '[.[] | select(.body | contains("<!-- conflict-resolve -->"))] | length' |
-              awk '{ s += $1 } END { print s + 0 }')
-            if (( rounds >= MAX_CONFLICT_ROUNDS )); then
-              handover "Merge conflicts with main remain after $rounds automatic attempts, a human has to resolve them."
-            fi
-            gh pr comment "$PR" -R "$REPO" --body "<!-- conflict-resolve -->
-          Ready to merge, but main has moved on and the branch conflicts with it. Claude merges main into the branch and resolves the conflicts (attempt $((rounds + 1)) of $MAX_CONFLICT_ROUNDS); CI and the review then run again."
+            # resolve-conflicts.yml counts the attempts and hands over.
+            echo "PR #$PR conflicts with main."
             echo "conflict=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -634,118 +628,25 @@ jobs:
             fi
           fi
 
-  # main moved on and the branch conflicts with it: merge main into the branch
-  # (a plain merge commit, no rebase, no force push), let Claude resolve the
-  # conflicts, then push. The push starts CI and the review again, so the
-  # resolution is checked like any other change before it is merged.
+  # main moved on and the branch conflicts with it: resolve-conflicts.yml
+  # merges main into the branch and lets Claude resolve the conflicts. The
+  # push starts CI and the review again.
   resolve:
     needs: [review, merge]
     if: needs.merge.outputs.conflict == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Same group as the call in conflicts.yml: one resolution per PR at a time.
+    concurrency:
+      group: resolve-conflicts-${{ needs.review.outputs.pr }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
       issues: write
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.review.outputs.branch }}
-          fetch-depth: 0 # origin/main and the merge base
-
-      - name: Stop if the branch moved on
-        env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          [[ $(git rev-parse HEAD) == "$HEAD_SHA" ]] || {
-            echo "::error::Branch has new commits; their CI and review decide."
-            exit 1
-          }
-
-      # Start the merge here so Claude only has to resolve the conflicts.
-      - name: Merge main (leaves the conflicts in the working tree)
-        id: start
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898277+github-actions[bot]@users.noreply.github.com"
-          if git merge --no-ff --no-commit origin/main; then
-            echo "conflicts=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "conflicts=true" >> "$GITHUB_OUTPUT"
-          fi
-          git status --short
-
-      # Same workaround as in agent.yml (anthropics/claude-code-action#1721).
-      - name: Let claude-code-action remove the checkout credentials
-        run: |
-          git config --local --get-regexp '^includeif\..*\.path$' |
-            while read -r key file; do
-              git config --local --unset-all "$key"
-              git config --local --get-all include.path | grep -qxF "$file" ||
-                git config --local --add include.path "$file"
-            done
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: hashFiles('package.json') != ''
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: hashFiles('package.json') != ''
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-
-      # Same plugins as a local session: enabledPlugins of the project.
-      - name: Factory plugins of the project
-        id: plugins
-        uses: streichnoah/software-factory/.github/actions/plugins@main
-
-      - uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
-        id: claude
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          allowed_bots: claude,streichnoah-factory-bot
-          plugin_marketplaces: https://github.com/streichnoah/software-factory.git
-          plugins: ${{ steps.plugins.outputs.list }}
-          show_full_output: ${{ runner.debug == '1' }}
-          claude_args: |
-            --model ${{ inputs.fix-model }}
-            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:*),Bash(gh pr view:*),Bash(gh issue view:*)"
-          prompt: |
-            Pull request #${{ needs.review.outputs.pr }} (branch `${{ needs.review.outputs.branch }}`), which you opened, passed CI and the review, but main has moved on and the branch conflicts with it.
-            A merge of origin/main into the branch is already in progress in the working tree (conflicts: ${{ steps.start.outputs.conflicts }}). Do not abort it, do not rebase, do not reset.
-
-            1. Run `git status` and `git diff` to see every conflicted file. Read what main changed (`git log --oneline HEAD..MERGE_HEAD`, `git show` of those commits) and what this pull request does (`gh pr view ${{ needs.review.outputs.pr }} --json title,body`).
-            2. Resolve each conflict so that both sides keep working: main's changes stay, and this pull request's feature is adapted to them. Never drop main's code to make the conflict go away, and do not add features.
-            3. Remove every conflict marker. If the project has a package.json, run pnpm install, then pnpm lint, pnpm typecheck and pnpm test:coverage until they pass.
-            4. `git add` the resolved files and conclude the merge with `git commit --no-edit`.
-            5. Push with: git push origin HEAD
-
-      - name: Record Claude usage
-        if: always() && steps.claude.outputs.execution_file != ''
-        uses: streichnoah/software-factory/.github/actions/usage@main
-        with:
-          execution-file: ${{ steps.claude.outputs.execution_file }}
-          kind: resolve-conflicts
-          number: ${{ needs.review.outputs.pr }}
-
-      # Without a new commit nothing starts CI and the review again, and the
-      # PR would wait forever. Hand it over with the reason instead.
-      - name: Hand over if nothing was pushed
-        if: always() && steps.claude.outcome != 'skipped'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ needs.review.outputs.pr }}
-          BRANCH: ${{ needs.review.outputs.branch }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          remote=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
-          [[ $remote =~ ^[0-9a-f]{40}$ ]] || remote=""   # gh prints error bodies on stdout
-          if [[ -n $remote && $remote != "$HEAD_SHA" ]]; then
-            echo "New commit $remote pushed; CI and the review take over."
-            exit 0
-          fi
-          gh label create needs-human -R "$REPO" --color d93f0b \
-            --description "Automation gave up, a human has to look" 2>/dev/null || true
-          gh pr edit "$PR" -R "$REPO" --add-label needs-human
-          gh pr comment "$PR" -R "$REPO" --body "The automatic conflict resolution ended without pushing a commit, so CI and the review cannot run again. A human has to look ([run](${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}))."
+    uses: streichnoah/software-factory/.github/workflows/resolve-conflicts.yml@main
+    with:
+      pr: ${{ fromJSON(needs.review.outputs.pr) }}
+      model: ${{ inputs.fix-model }}
+      max-rounds: ${{ inputs.max-conflict-rounds }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -1,0 +1,101 @@
+# Reusable workflow: after every push to main, find the open agent pull
+# requests that now conflict with main and resolve each of them
+# (resolve-conflicts.yml). A PR with conflicts gets no pull_request
+# workflows, so without this a merge strands every parallel PR that still
+# needed CI or a fix round (vitals #14-#16). The watchdog starts it by hand
+# (workflow_dispatch) for a conflicting PR that hangs.
+#
+# Caller example (in the project repository):
+#
+#   on:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+#
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     issues: write
+#     id-token: write
+#
+#   jobs:
+#     conflicts:
+#       uses: streichnoah/software-factory/.github/workflows/conflicts.yml@main
+#       secrets:
+#         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+name: Conflicts
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: Model that resolves the conflicts.
+        type: string
+        default: claude-sonnet-5-5
+      max-rounds:
+        description: Attempts per pull request before handing over to a human.
+        type: number
+        default: 2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: OAuth token of the Claude subscription (claude setup-token).
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.find.outputs.prs }}
+    steps:
+      - name: Find conflicting agent pull requests
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          numbers=$(gh pr list -R "$REPO" --state open --author app/claude --limit 100 \
+            --json number,labels --jq '.[] | select(any(.labels[]; .name == "needs-human") | not) | .number')
+          conflicting=()
+          for n in $numbers; do
+            # GitHub computes mergeability in the background after a push to main.
+            state=null
+            for _ in $(seq 1 20); do
+              state=$(gh api "repos/$REPO/pulls/$n" --jq .mergeable)
+              [[ $state != null ]] && break
+              sleep 3
+            done
+            echo "#$n mergeable: $state"
+            [[ $state == false ]] && conflicting+=("$n")
+          done
+          prs=$(printf '%s\n' "${conflicting[@]}" | jq -cR 'select(. != "") | tonumber' | jq -cs .)
+          echo "Conflicting: $prs"
+          echo "prs=$prs" >> "$GITHUB_OUTPUT"
+
+  resolve:
+    needs: find
+    if: needs.find.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.find.outputs.prs) }}
+    # Same group as the call in review.yml: one resolution per PR at a time.
+    concurrency:
+      group: resolve-conflicts-${{ matrix.pr }}
+      cancel-in-progress: false
+    uses: streichnoah/software-factory/.github/workflows/resolve-conflicts.yml@main
+    with:
+      pr: ${{ matrix.pr }}
+      model: ${{ inputs.model }}
+      max-rounds: ${{ inputs.max-rounds }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

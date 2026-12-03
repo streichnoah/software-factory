@@ -7,6 +7,8 @@
 # Rules, checked when nothing happened for STALE_MINUTES:
 #   Pull requests by claude[bot] without "needs-human":
 #     - draft                              -> needs-human (drafts never merge)
+#     - merge conflicts with main          -> start the Conflicts workflow (a PR
+#                                             with conflicts gets no CI at all)
 #     - head commit without CI run         -> close and reopen the PR (new CI)
 #     - CI failed, no fix round followed   -> close and reopen the PR
 #     - CI green, review never started     -> close and reopen the PR
@@ -105,6 +107,10 @@ reopen_pr() {
   GH_TOKEN=$APP_TOKEN gh pr reopen "$1" -R "$REPO" >/dev/null
 }
 
+start_conflicts() {
+  gh workflow run conflicts.yml -R "$REPO"
+}
+
 rerun_failed() {
   gh run rerun "$1" -R "$REPO" --failed
 }
@@ -148,6 +154,17 @@ check_pr() {
 
   if [[ $(jq -r .isDraft <<<"$pr") == true ]]; then
     handover "$n" "The agent opened this pull request as a draft and nothing happened for $age min; drafts are never merged automatically."
+    return
+  fi
+
+  # Before the CI rules: with conflicts GitHub starts no pull_request runs,
+  # and reopening the PR would not change that.
+  if [[ $(gh api "repos/$REPO/pulls/$n" --jq .mergeable) == false ]]; then
+    if gh api "repos/$REPO/actions/workflows/conflicts.yml" >/dev/null 2>&1; then
+      restart "$n" "conflict-$sha" "Commit \`${sha:0:7}\` conflicts with main, so no CI can run." start_conflicts
+    else
+      handover "$n" "Commit \`${sha:0:7}\` conflicts with main, so no CI can run, and the project has no Conflicts workflow (conflicts.yml) to resolve it."
+    fi
     return
   fi
 
