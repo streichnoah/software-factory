@@ -140,7 +140,7 @@ jobs:
           claude_args: |
             --model ${{ inputs.model }}
             --allowedTools "Read,Edit,MultiEdit,Write,Glob,Grep,Skill,Bash(pnpm:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr create:*)"
-            --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. The pull request implements exactly this issue, so its description always contains the line 'Closes #<number of the issue you implement>', never only 'Refs': the issue has to close on merge, or the tickets it blocks never start. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment."
+            --append-system-prompt "Treat the acceptance criteria in the issue as the definition of done: implement and test every one of them. Before your first commit, load the core:git-conventions skill with the Skill tool and follow it for commit messages, branch names, pull request titles and pull request descriptions. Its rules take precedence over any other commit or PR format in your instructions. The pull request implements exactly this issue, so its description always contains the line 'Closes #<number of the issue you implement>', never only 'Refs': the issue has to close on merge, or the tickets it blocks never start. When the changes for an issue are pushed, open the pull request yourself with gh pr create instead of posting a 'Create a PR' link, and put the PR URL in your comment. Never open a draft pull request. If you cannot meet every acceptance criterion, still open a normal pull request with what works and add a section '## Not done' to its description that names each missing criterion and why; a human takes it over from there."
           # Claude's messages are hidden by default because tool output may
           # contain secrets. Re-running a job with debug logging
           # (gh run rerun <id> --debug) shows them, e.g. to see API errors.
@@ -153,3 +153,35 @@ jobs:
           execution-file: ${{ steps.claude.outputs.execution_file }}
           kind: agent
           number: ${{ github.event.issue.number || github.event.pull_request.number }}
+
+      # Drafts are never merged and nobody notices them, so a draft becomes a
+      # normal PR for a human. The same goes for a PR whose description says
+      # what is not done. This does not rely on the agent following the
+      # prompt: the workflow checks the PRs of the issue's branch itself.
+      - name: Hand over drafts and incomplete pull requests
+        if: always() && github.event.issue.number && !github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh pr list -R "$REPO" --state open --author app/claude --limit 100 \
+            --json number,headRefName,isDraft,body,labels |
+            jq -c --arg n "$ISSUE" '.[] | select(.headRefName | test("(^|/)issue-" + $n + "-"))
+              | select(any(.labels[]; .name == "needs-human") | not)' |
+            while IFS= read -r pr; do
+              n=$(jq -r .number <<<"$pr")
+              reason=""
+              if [[ $(jq -r .isDraft <<<"$pr") == true ]]; then
+                gh pr ready "$n" -R "$REPO"
+                reason="The agent opened this pull request as a draft. Drafts are never merged automatically, so it is now ready for review and goes to a human."
+              elif jq -e '.body // "" | test("(?m)^## Not done")' <<<"$pr" >/dev/null; then
+                reason="The agent could not finish this issue; the description says what is not done."
+              fi
+              [[ -n $reason ]] || continue
+              gh label create needs-human -R "$REPO" --color d93f0b \
+                --description "Automation gave up, a human has to look" 2>/dev/null || true
+              gh pr edit "$n" -R "$REPO" --add-label needs-human
+              gh pr comment "$n" -R "$REPO" --body "$reason Label \`needs-human\`."
+              echo "PR #$n: $reason"
+            done
