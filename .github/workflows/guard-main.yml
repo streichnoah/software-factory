@@ -6,8 +6,11 @@
 # prevent them (that needs branch protection, which GitHub Free does not offer
 # for private repositories).
 #
-# Commits with the trailer "Factory-Bootstrap: true" are skipped. new-project.sh
-# uses it for the initial scaffold commit.
+# Skipped commits:
+# - commits with the trailer "Factory-Bootstrap: true" (new-project.sh uses it
+#   for the initial scaffold commit);
+# - root commits without parents: GitHub writes one ("Initial commit") when it
+#   creates a repository from a template, and no pull request can exist yet.
 #
 # Caller example (in the project repository):
 #
@@ -62,8 +65,12 @@ jobs:
           violations=""
           while IFS=$'\t' read -r sha author message; do
             [ -n "$sha" ] || continue
-            if gh api "repos/$REPO/commits/$sha" --jq '.commit.message' \
-                | grep -qE '^Factory-Bootstrap: true$'; then
+            info=$(gh api "repos/$REPO/commits/$sha" --jq '{parents: (.parents | length), message: .commit.message}')
+            if [ "$(jq -r '.parents' <<<"$info")" -eq 0 ]; then
+              echo "skip $sha (root commit)"
+              continue
+            fi
+            if jq -r '.message' <<<"$info" | grep -qE '^Factory-Bootstrap: true$'; then
               echo "skip $sha (bootstrap commit)"
               continue
             fi
