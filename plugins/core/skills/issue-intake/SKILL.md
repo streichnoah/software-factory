@@ -40,13 +40,18 @@ Rules for questions:
 ## 3. Split into tickets
 
 One ticket = one pull request that is useful, mergeable and testable on its
-own. Split when the request has independent parts or would make a pull
-request larger than roughly 400 changed lines.
+own. Every ticket costs a full agent run, CI, review and fix rounds, and
+tickets run one after another in the order you list them. So cut **few, large
+tickets**: aim for 2 to 4 per idea and split only when a pull request would
+grow beyond roughly 1,000 changed lines or a part is clearly separate (for
+example a scaffold before the features). Do not split by screen or widget when
+one ticket can carry several of them.
 
 - Prefer vertical slices (a small feature end to end) over layers (all
   schemas, then all APIs, then all UI).
 - A ticket that needs another one merged first declares it in `depends_on`.
-  Keep chains short; independent tickets run in parallel.
+  List tickets in the order they should be built; the dispatcher starts the
+  oldest free ticket when the previous one closes.
 - Parallel tickets must not edit the same lines. Tickets that are independent
   in function often still add an entry to the same central list: the list of
   database migrations, the navigation, global styles, a shared type or
