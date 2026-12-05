@@ -121,8 +121,11 @@ jobs:
                 echo "### Failed job: $name"
                 echo '```'
                 # Drop the post-job cleanup, so the last lines are the errors
-                # (and, for SonarQube, the list of new issues).
-                gh api "repos/$REPO/actions/jobs/$job/logs" | sed -E 's/^[0-9T:.-]+Z //' |
+                # (and, for SonarQube, the list of new issues). Job logs contain
+                # color codes; newer gh versions print nothing without
+                # --allow-escape-sequences (mygarage #10), so strip them here.
+                gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job/logs" |
+                  sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[0-9T:.-]+Z //' |
                   sed '/^Post job cleanup\.$/,$d' | tail -n 80
                 echo '```'
               done
