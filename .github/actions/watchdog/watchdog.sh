@@ -15,7 +15,8 @@
 #     - review run failed or was cancelled -> re-run its failed jobs
 #     - anything else stuck                -> needs-human
 #   Issues:
-#     - "queued" and every blocker closed  -> "claude" (the dispatcher missed it)
+#     - "queued", every blocker closed and no "claude" ticket open
+#                                          -> "claude" (the dispatcher missed it)
 #     - "claude", no pull request ever     -> remove and add "claude" again
 #   Closed pull requests keep no "needs-human" label.
 #   Paused items (Claude usage limit, .github/actions/limit) are left alone by
@@ -225,17 +226,25 @@ done < <(gh pr list -R "$REPO" --state open --author app/claude --limit 100 \
   --json number,isDraft,headRefOid,labels,updatedAt --jq '.[] | tojson')
 
 echo "== Queued issues"
+# One ticket at a time, like dispatch.yml: start the oldest unblocked queued
+# issue only when no open issue has "claude".
+running=$(gh issue list -R "$REPO" --label claude --state open --json number --jq length)
 while IFS= read -r n; do
   [[ -n $n ]] || continue
+  if ((running > 0)); then
+    echo "#$n: queued, another ticket is running"
+    continue
+  fi
   open=$(gh api "repos/$REPO/issues/$n/dependencies/blocked_by" --paginate \
     --jq '[.[] | select(.state == "open")] | length' | awk '{s += $1} END {print s + 0}')
   if ((open == 0)); then
-    log "#$n: queued, but every blocker is closed. Starting it."
+    log "#$n: queued, but every blocker is closed and no ticket is running. Starting it."
     act env GH_TOKEN="$APP_TOKEN" gh issue edit "$n" -R "$REPO" --remove-label queued --add-label claude
+    running=1
   else
     echo "#$n: blocked by $open open issue(s)"
   fi
-done < <(gh issue list -R "$REPO" --label queued --state open --limit 200 --json number --jq '.[].number')
+done < <(gh issue list -R "$REPO" --label queued --state open --limit 200 --json number --jq 'sort_by(.number) | .[].number')
 
 echo "== Tickets without a pull request"
 branches=$(gh pr list -R "$REPO" --state all --limit 1000 --json headRefName --jq '.[].headRefName')

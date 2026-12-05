@@ -4,8 +4,12 @@
 #
 #   idea issue -> Claude asks questions (comment) -> owner answers -> ...
 #              -> tickets: created as sub-issues of the idea, with "blocked by"
-#                 dependencies; free ones get "claude" (implementation starts),
-#                 blocked ones get "queued" (dispatch.yml frees them later)
+#                 dependencies. One ticket per repository runs at a time: the
+#                 first free one gets "claude" (implementation starts) unless
+#                 another ticket is already running, all others get "queued"
+#                 (dispatch.yml starts the next one when a ticket closes).
+#                 Parallel tickets cost conflicts, extra CI, review and Claude
+#                 runs, and burst through the usage limit.
 #
 # Claude only returns a structured result and never writes to GitHub itself.
 # A fixed step creates the issues with the factory GitHub App's token: labels
@@ -182,7 +186,9 @@ jobs:
             gh api -X POST "repos/$REPO/issues/$IDEA/sub_issues" -F sub_issue_id="${id[$key]}" >/dev/null
           done < <(jq -c '.tickets[]' <<<"$RESULT")
 
-          # 2. Dependencies, then labels: free tickets start, blocked ones wait.
+          # 2. Dependencies, then labels: one ticket at a time. The first free
+          #    ticket starts if no other ticket is running; all others wait.
+          running=$(gh issue list -R "$REPO" --label claude --state open --json number --jq length)
           list=""
           while IFS= read -r t; do
             key=$(jq -r .key <<<"$t")
@@ -197,8 +203,12 @@ jobs:
             if [[ -n $blocked ]]; then
               gh issue edit "${number[$key]}" -R "$REPO" --add-label queued
               list+="- #${number[$key]} $(jq -r .title <<<"$t") (waits for$blocked)"$'\n'
+            elif (( running > 0 )); then
+              gh issue edit "${number[$key]}" -R "$REPO" --add-label queued
+              list+="- #${number[$key]} $(jq -r .title <<<"$t") (queued, one ticket at a time)"$'\n'
             else
               gh issue edit "${number[$key]}" -R "$REPO" --add-label claude
+              running=1
               list+="- #${number[$key]} $(jq -r .title <<<"$t") (started)"$'\n'
             fi
           done < <(jq -c '.tickets[]' <<<"$RESULT")

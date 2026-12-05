@@ -1,6 +1,8 @@
-# Reusable dispatch workflow: when an issue is closed, every issue labeled
+# Reusable dispatch workflow: when an issue is closed, the oldest issue labeled
 # "queued" whose "blocked by" issues are all closed gets the label "claude",
-# which starts the agent. No Claude session is involved.
+# which starts the agent. Only one ticket runs at a time: nothing starts while
+# an open issue still has "claude" (also one whose pull request waits for a
+# human). No Claude session is involved.
 #
 # Labels are set with the factory GitHub App's token: labels set with
 # GITHUB_TOKEN would not start the agent workflow.
@@ -55,14 +57,18 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
         run: |
-          gh issue list -R "$REPO" --label queued --state open --limit 200 --json number --jq '.[].number' |
-            while read -r n; do
-              open=$(gh api "repos/$REPO/issues/$n/dependencies/blocked_by" --paginate \
-                --jq '[.[] | select(.state == "open")] | length' | awk '{s += $1} END {print s + 0}')
-              if (( open == 0 )); then
-                gh issue edit "$n" -R "$REPO" --remove-label queued --add-label claude
-                echo "#$n started"
-              else
-                echo "#$n still blocked by $open issue(s)"
-              fi
-            done
+          running=$(gh issue list -R "$REPO" --label claude --state open --json number --jq '[.[].number] | map("#\(.)") | join(" ")')
+          if [[ -n $running ]]; then
+            echo "Ticket $running still running, one at a time."
+            exit 0
+          fi
+          for n in $(gh issue list -R "$REPO" --label queued --state open --limit 200 --json number --jq 'sort_by(.number) | .[].number'); do
+            open=$(gh api "repos/$REPO/issues/$n/dependencies/blocked_by" --paginate \
+              --jq '[.[] | select(.state == "open")] | length' | awk '{s += $1} END {print s + 0}')
+            if (( open == 0 )); then
+              gh issue edit "$n" -R "$REPO" --remove-label queued --add-label claude
+              echo "#$n started"
+              exit 0
+            fi
+            echo "#$n still blocked by $open issue(s)"
+          done
