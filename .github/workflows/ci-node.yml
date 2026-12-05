@@ -12,6 +12,10 @@
 # SonarQube Cloud is optional: without SONAR_TOKEN the Sonar job only notes
 # that it was skipped and passes.
 #
+# A fresh project stays green: before package.json exists (the kickoff commit)
+# all jobs are skipped, and the first SonarQube analysis of a branch reports
+# the quality gate without enforcing it, because there is no baseline yet.
+#
 # Conventions the project must follow:
 #   - Node version in .nvmrc, pnpm version in package.json "packageManager"
 #   - scripts: lint, typecheck, test:coverage (writes coverage/lcov.info), build
@@ -44,8 +48,26 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  detect:
+    name: Detect project
+    runs-on: ubuntu-latest
+    outputs:
+      node: ${{ steps.check.outputs.node }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: |
+          if [[ -f package.json ]]; then
+            echo "node=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "node=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No package.json yet, CI skipped until the project is scaffolded."
+          fi
+
   check:
     name: Lint and typecheck
+    needs: detect
+    if: needs.detect.outputs.node == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -60,6 +82,8 @@ jobs:
 
   test:
     name: Test
+    needs: detect
+    if: needs.detect.outputs.node == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -79,6 +103,8 @@ jobs:
 
   build:
     name: Build
+    needs: detect
+    if: needs.detect.outputs.node == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -114,6 +140,30 @@ jobs:
           name: coverage
           path: coverage
 
+      # The first analysis of a branch has no baseline and fails the gate once
+      # (budgetbook, vitals, page). It still runs to create the baseline, but
+      # only PRs and later analyses enforce the gate. If the API does not
+      # answer, the gate stays enforced.
+      - name: Quality gate mode
+        id: gate
+        if: env.SONAR_TOKEN != ''
+        env:
+          PROJECT: ${{ inputs.sonar-project-key || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          wait=true
+          if [[ -z $PR ]]; then
+            total=$(curl -sf -u "$SONAR_TOKEN:" \
+              "https://sonarcloud.io/api/project_analyses/search?project=$PROJECT&branch=$BRANCH&ps=1" |
+              jq '.paging.total') || total=1
+            if [[ $total == 0 ]]; then
+              wait=false
+              echo "::notice::First SonarQube analysis of $BRANCH: no baseline yet, quality gate reported but not enforced."
+            fi
+          fi
+          echo "wait=$wait" >> "$GITHUB_OUTPUT"
+
       - name: SonarQube Cloud scan
         if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@v8
@@ -127,7 +177,7 @@ jobs:
             -Dsonar.test.inclusions=**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx
             -Dsonar.coverage.exclusions=**/*.config.ts,**/*.config.mjs,**/*.config.js,**/layout.tsx
             -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
-            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.wait=${{ steps.gate.outputs.wait }}
 
       # The quality gate only says which condition failed ("Security Rating
       # C"), not which code. Fix CI reads this job's log, so list the open

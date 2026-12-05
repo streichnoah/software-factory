@@ -35,7 +35,7 @@ have to be built once per stack and agents work with known conventions.
 
 | Workflow | For | Jobs |
 |---|---|---|
-| `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate (skipped without `SONAR_TOKEN`) |
+| `ci-node.yml` | Web apps (Node, pnpm) | lint + typecheck, test with coverage, build, SonarQube Cloud quality gate (skipped without `SONAR_TOKEN`). Skips everything until `package.json` exists and does not enforce the gate on a branch's first analysis, so a fresh project's `main` stays green |
 | `release-node.yml` | Web apps (Node, pnpm) | After green CI on `main`: builds `./Dockerfile` and pushes `ghcr.io/<owner>/<repo>:<commit-sha>`; skipped (and deploy with it) until the project has a Dockerfile |
 | `deploy.yml` | Apps running in the cluster | After release: writes the new image tag into `<app>/kustomization.yaml` of the GitOps repository (`streichnoah/k3s-cluster`), Argo CD rolls it out |
 | `guard-main.yml` | Every project (included in the template) | Reports commits pushed to `main` without a merged pull request as an issue labeled `guard` |
