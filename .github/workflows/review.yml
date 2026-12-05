@@ -616,6 +616,10 @@ jobs:
           # GitHub computes mergeability in the background: wait for it. Two
           # PRs merged in the same second fail with "Base branch was modified"
           # (vitals #14); then wait for the new mergeability and try again.
+          # A merge that lands while the review runs can make the PR conflict
+          # after GitHub said it was mergeable ("not mergeable: the merge
+          # commit cannot be cleanly created", page #13); check again, so the
+          # conflict goes to the resolve job instead of a human.
           merged=false
           for attempt in 1 2 3; do
             mergeable=null
@@ -634,8 +638,8 @@ jobs:
               merged=true
               break
             fi
-            grep -q 'Base branch was modified' <<<"$out" || break
-            echo "Attempt $attempt: main moved on during the merge, trying again."
+            grep -qE 'Base branch was modified|not mergeable' <<<"$out" || break
+            echo "Attempt $attempt: main moved on during the merge, checking again."
             sleep 10
           done
           if [[ $merged != true ]]; then
