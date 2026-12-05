@@ -82,9 +82,9 @@ on:
   workflow_call:
     inputs:
       review-model:
-        description: Model that reviews. It has to find what the implementing model missed.
+        description: Model that reviews. It has to find what the implementing model missed. Sonnet keeps the Claude usage per round low; pass claude-opus-5-5 for risky projects.
         type: string
-        default: claude-opus-5-5
+        default: claude-sonnet-5-5
       fix-model:
         description: Model that fixes review findings.
         type: string
@@ -92,7 +92,7 @@ on:
       max-rounds:
         description: Fix rounds for review findings before handing over to a human.
         type: number
-        default: 3
+        default: 2
       max-conflict-rounds:
         description: Attempts to merge main into a conflicting pull request before handing over to a human.
         type: number
