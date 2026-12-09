@@ -38,7 +38,7 @@ permissions:
 jobs:
   check:
     name: Commits come from pull requests
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FACTORY_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Check pushed commits
         env:

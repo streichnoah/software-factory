@@ -67,7 +67,7 @@ env:
 
 jobs:
   fix:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FACTORY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     concurrency:
       group: fix-ci-${{ github.event.workflow_run.head_branch }}

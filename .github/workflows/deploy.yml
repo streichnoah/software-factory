@@ -59,7 +59,7 @@ jobs:
   deploy:
     name: Write tag to GitOps repository
     if: inputs.image != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FACTORY_RUNNER || 'ubuntu-latest' }}
     # One deploy of this project at a time, in order: an older deploy never
     # overtakes a newer one. Concurrency groups only apply within one
     # repository; races with other apps are handled by the push retry below.
