@@ -20,6 +20,9 @@
 #     - "queued", every blocker closed and no "claude" ticket open
 #                                          -> "claude" (the dispatcher missed it)
 #     - "claude", no pull request ever     -> remove and add "claude" again
+#   Jobs still in progress after DEAD_JOB_MINUTES (longer than any factory
+#   job may run) lost their runner -> force-cancel the run. Such a job blocks
+#   its concurrency group (e.g. the next Fix CI) until GitHub gives it up.
 #   Closed pull requests keep no "needs-human" label.
 #   Paused items (Claude usage limit, .github/actions/limit) are left alone by
 #   the rules above; after their resume_after time the watchdog removes
@@ -39,6 +42,8 @@ set -euo pipefail
 STALE_MINUTES=${STALE_MINUTES:-90}
 CI_WORKFLOW=${CI_WORKFLOW:-CI}
 DRY_RUN=${DRY_RUN:-false}
+# Longest timeout-minutes of a factory job is 60.
+DEAD_JOB_MINUTES=${DEAD_JOB_MINUTES:-75}
 STATUS_CONTEXT=agent-review
 
 now=$(date +%s)
@@ -231,6 +236,25 @@ check_pr() {
 
 # Sourcing the script (tests) only defines the functions.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+# A runner that dies (crash, deleted pod) leaves its job "in progress" on
+# GitHub. Runs are listed first, then their jobs; one cancel per run.
+echo "== Jobs of dead runners (in progress over $DEAD_JOB_MINUTES min)"
+declare -A cancelled=()
+while IFS=$'\t' read -r run name started; do
+  [[ -n $run && -z ${cancelled[$run]:-} ]] || continue
+  age=$(minutes_since "$started")
+  ((age >= DEAD_JOB_MINUTES)) || continue
+  cancelled[$run]=1
+  log "Run $run: job \"$name\" is in progress for $age min, its runner is gone. Cancelling the run."
+  act gh api -X POST "repos/$REPO/actions/runs/$run/force-cancel" >/dev/null || true
+done < <(
+  gh api "repos/$REPO/actions/runs?status=in_progress&per_page=100" --jq '.workflow_runs[].id' |
+    while read -r id; do
+      gh api "repos/$REPO/actions/runs/$id/jobs" \
+        --jq ".jobs[] | select(.status == \"in_progress\" and .started_at != null) | [\"$id\", .name, .started_at] | @tsv"
+    done
+)
 
 echo "== Agent pull requests (stale after $STALE_MINUTES min)"
 while IFS= read -r pr; do
