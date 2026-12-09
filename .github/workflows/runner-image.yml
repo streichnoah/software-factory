@@ -65,7 +65,7 @@ jobs:
             ${{ steps.name.outputs.image }}:latest
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=runner-image
-          cache-to: type=gha,scope=runner-image,mode=max
+          cache-to: type=gha,scope=runner-image,mode=max,ignore-error=true
 
       - name: Summary
         env:
