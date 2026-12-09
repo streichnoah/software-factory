@@ -454,6 +454,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.review.outputs.branch }}
+          fetch-depth: 0 # origin/main for the coverage of the new code
 
       - name: Stop if the branch moved on
         env:
@@ -509,6 +510,7 @@ jobs:
             Fix every finding, minor ones included, in the way the finding describes or a better one.
             Stay within the pull request's scope; do not weaken tests, lint rules or the quality gate.
             If the project has a package.json, run pnpm lint, pnpm typecheck and pnpm test:coverage until they pass.
+            Before pushing, load the core:ready-for-review skill and run its steps 1 and 2, so new code from your fix keeps the coverage SonarQube requires.
             Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one (read it with `gh pr view ${{ needs.review.outputs.pr }} --json body`).
             Then push with: git push origin HEAD
 

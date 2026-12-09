@@ -156,6 +156,7 @@ jobs:
         if: steps.ctx.outputs.fix == 'true'
         with:
           ref: ${{ steps.ctx.outputs.branch }}
+          fetch-depth: 0 # origin/main for the coverage of the new code
 
       # Same workaround as in agent.yml (anthropics/claude-code-action#1721).
       - name: Let claude-code-action remove the checkout credentials
@@ -209,6 +210,7 @@ jobs:
 
             Fix the cause, not the symptom: do not weaken tests, lint rules, coverage thresholds or the quality gate.
             If the project has a package.json, run the failing checks locally with pnpm (e.g. pnpm lint, pnpm typecheck, pnpm test:coverage, pnpm build) until they pass.
+            Before pushing, load the core:ready-for-review skill and run its steps 1 and 2 (local checks, coverage of the new code), so the next CI run passes completely, not only the check that failed.
             Load the core:git-conventions skill before committing and follow it; reference the issue with "Refs #<n>" if the PR description names one.
             Then push with: git push origin HEAD
             If you cannot find a safe fix, change nothing and explain why in your final message.
