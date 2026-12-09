@@ -83,6 +83,27 @@ The Claude workflows load the factory plugins the project enables in
 `.github/actions/plugins`. Locally and in CI, Claude works with the same
 plugins; `core` is always loaded, plugins from other marketplaces never.
 
+### Runners
+
+Every job runs on `ubuntu-latest` unless the project sets repository
+variables:
+
+| Variable | Used by | Value for the cluster runners |
+|---|---|---|
+| `FACTORY_RUNNER` | every job except the release | `factory` |
+| `FACTORY_DOCKER_RUNNER` | `release-node.yml` (needs a Docker daemon) | `factory-docker` |
+
+The values are the names of runner scale sets (Actions Runner Controller) in
+the k3s cluster, one pair per repository, defined in `streichnoah/k3s-cluster`
+under `arc-runners/`. Only the release gets Docker, so the Claude jobs never
+see a Docker socket. `new-project.sh` registers private projects there and
+sets both variables; public projects stay on GitHub-hosted runners, which are
+free for them. Deleting the variables switches a project back.
+
+The runner image (`runner/Dockerfile`: the official runner image plus `gh`,
+build tools, `zip`, `xz`) is built by `runner-image.yml` as
+`ghcr.io/streichnoah/factory-runner:<tree hash of runner/>`.
+
 ## Usage
 
 ### Create a new project

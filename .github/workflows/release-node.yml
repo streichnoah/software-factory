@@ -65,7 +65,10 @@ permissions:
 jobs:
   release:
     name: Build and push image
-    runs-on: ${{ vars.FACTORY_RUNNER || 'ubuntu-latest' }}
+    # Needs a Docker daemon: a self-hosted project runs it on the separate
+    # Docker scale set (FACTORY_DOCKER_RUNNER), never on FACTORY_RUNNER, so
+    # the Claude jobs get no Docker socket.
+    runs-on: ${{ vars.FACTORY_DOCKER_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write

@@ -41,7 +41,7 @@ REPO_EXISTS=0
 KEY_DIR=""
 GITOPS_DIR=""
 
-TOTAL_STEPS=15
+TOTAL_STEPS=16
 CURRENT_STEP=0
 CURRENT_LABEL="argument parsing"
 
@@ -806,6 +806,61 @@ cluster_app() {
   die "could not push to $GITOPS_REPO"
 }
 
+# Private projects run their jobs on the self-hosted runners in the cluster:
+# GitHub-hosted minutes of private repositories are limited, public
+# repositories get them free. Adds arc-runners/repos/<name>.json to the GitOps
+# repository (an Argo CD ApplicationSet creates the runner scale sets
+# "factory" and "factory-docker" for every file there) and points the
+# project's jobs at them with the repository variables FACTORY_RUNNER and
+# FACTORY_DOCKER_RUNNER. Without them every job runs on ubuntu-latest.
+self_hosted_runners() {
+  step "Self-hosted runners"
+  local repo="$OWNER/$NAME" dir file attempt visibility
+
+  if [[ -z $GITOPS_REPO ]]; then
+    skip "no GitOps repository"
+    return
+  fi
+  visibility=$(gh repo view "$repo" --json visibility --jq '.visibility | ascii_downcase')
+  if [[ $visibility == public ]]; then
+    skip "public repository: GitHub-hosted runners are free"
+    return
+  fi
+  if gh variable list -R "$repo" --json name --jq '.[].name' | grep -qxF FACTORY_RUNNER; then
+    skip "FACTORY_RUNNER is set"
+    return
+  fi
+
+  [[ -n $GITOPS_DIR ]] || GITOPS_DIR=$(mktemp -d)
+  dir=$GITOPS_DIR/runners
+  gh repo clone "$GITOPS_REPO" "$dir" -- --quiet --depth 1
+  if [[ ! -d $dir/arc-runners/repos ]]; then
+    warn "$GITOPS_REPO has no arc-runners/repos/: the project keeps GitHub-hosted runners"
+    return
+  fi
+  file=arc-runners/repos/$NAME.json
+  if [[ ! -f $dir/$file ]]; then
+    jq -n --arg owner "$OWNER" --arg repo "$NAME" '{owner: $owner, repo: $repo}' >"$dir/$file"
+    git -C "$dir" add "$file"
+    git -C "$dir" commit --quiet -m "arc-runners: add runner scale sets for $NAME" \
+      -m "Source: https://github.com/$repo"
+    for attempt in 1 2 3; do
+      if git -C "$dir" pull --quiet --rebase && git -C "$dir" push --quiet; then
+        break
+      fi
+      [[ $attempt -eq 3 ]] && die "could not push to $GITOPS_REPO"
+      detail "push failed (attempt $attempt/3), retrying"
+      sleep 3
+    done
+  fi
+
+  gh variable set FACTORY_RUNNER -R "$repo" --body factory
+  gh variable set FACTORY_DOCKER_RUNNER -R "$repo" --body factory-docker
+  ok "$file in $GITOPS_REPO, jobs run on the scale sets factory and factory-docker"
+  detail "The runner app must be installed on $repo (all repositories), see arc-runners/README.md in $GITOPS_REPO."
+  detail "Back to GitHub-hosted runners: gh variable delete FACTORY_RUNNER -R $repo (and FACTORY_DOCKER_RUNNER)"
+}
+
 # A dry run of the watchdog needs the factory app's key, its client ID and
 # its installation on the repository, the same as intake, dispatch and merge.
 # A user token cannot see app installations, so this run is the check.
@@ -880,6 +935,7 @@ main() {
   deploy_access
   cluster_app
   verify_factory_app
+  self_hosted_runners
   summary
 }
 
