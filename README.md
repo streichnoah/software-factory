@@ -90,11 +90,12 @@ variables:
 
 | Variable | Used by | Value for the cluster runners |
 |---|---|---|
-| `FACTORY_RUNNER` | every job except the release | `factory` |
-| `FACTORY_DOCKER_RUNNER` | `release-node.yml` (needs a Docker daemon) | `factory-docker` |
+| `FACTORY_RUNNER` | every job except the release | `<repo>-factory` |
+| `FACTORY_DOCKER_RUNNER` | `release-node.yml` (needs a Docker daemon) | `<repo>-factory-docker` |
 
 The values are the names of runner scale sets (Actions Runner Controller) in
-the k3s cluster, one pair per repository, defined in `streichnoah/k3s-cluster`
+the k3s cluster, one pair per repository (`runs-on` must be the scale set's
+name, GitHub does not match extra scale set labels), defined in `streichnoah/k3s-cluster`
 under `arc-runners/`. Only the release gets Docker, so the Claude jobs never
 see a Docker socket. `new-project.sh` registers private projects there and
 sets both variables; public projects stay on GitHub-hosted runners, which are

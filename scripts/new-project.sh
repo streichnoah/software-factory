@@ -810,9 +810,10 @@ cluster_app() {
 # GitHub-hosted minutes of private repositories are limited, public
 # repositories get them free. Adds arc-runners/repos/<name>.json to the GitOps
 # repository (an Argo CD ApplicationSet creates the runner scale sets
-# "factory" and "factory-docker" for every file there) and points the
-# project's jobs at them with the repository variables FACTORY_RUNNER and
-# FACTORY_DOCKER_RUNNER. Without them every job runs on ubuntu-latest.
+# "<name>-factory" and "<name>-factory-docker" for every file there) and points
+# the project's jobs at them with the repository variables FACTORY_RUNNER and
+# FACTORY_DOCKER_RUNNER (runs-on must be the scale set's name). Without them
+# every job runs on ubuntu-latest.
 self_hosted_runners() {
   step "Self-hosted runners"
   local repo="$OWNER/$NAME" dir file attempt visibility
@@ -854,9 +855,9 @@ self_hosted_runners() {
     done
   fi
 
-  gh variable set FACTORY_RUNNER -R "$repo" --body factory
-  gh variable set FACTORY_DOCKER_RUNNER -R "$repo" --body factory-docker
-  ok "$file in $GITOPS_REPO, jobs run on the scale sets factory and factory-docker"
+  gh variable set FACTORY_RUNNER -R "$repo" --body "$NAME-factory"
+  gh variable set FACTORY_DOCKER_RUNNER -R "$repo" --body "$NAME-factory-docker"
+  ok "$file in $GITOPS_REPO, jobs run on the scale sets $NAME-factory and $NAME-factory-docker"
   detail "The runner app must be installed on $repo (all repositories), see arc-runners/README.md in $GITOPS_REPO."
   detail "Back to GitHub-hosted runners: gh variable delete FACTORY_RUNNER -R $repo (and FACTORY_DOCKER_RUNNER)"
 }
