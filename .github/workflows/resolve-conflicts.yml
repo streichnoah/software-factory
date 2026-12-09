@@ -148,6 +148,17 @@ jobs:
             exit 1
           }
 
+      # Before the merge: pnpm/action-setup reads package.json and setup-node
+      # reads .nvmrc, which may hold conflict markers after it (page #19:
+      # "SyntaxError ... in JSON" with a conflict in package.json).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: hashFiles('package.json') != ''
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: hashFiles('package.json') != ''
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
       # Start the merge here so Claude only has to resolve the conflicts.
       - name: Merge main (leaves the conflicts in the working tree)
         id: start
@@ -170,14 +181,6 @@ jobs:
               git config --local --get-all include.path | grep -qxF "$file" ||
                 git config --local --add include.path "$file"
             done
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: hashFiles('package.json') != ''
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: hashFiles('package.json') != ''
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
 
       # Same plugins as a local session: enabledPlugins of the project.
       - name: Factory plugins of the project
