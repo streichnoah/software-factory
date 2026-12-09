@@ -98,6 +98,14 @@ jobs:
             stop "PR #$PR is already handed over to a human."
           fi
 
+          # A runner that died (crash, lost connection) fails jobs without a
+          # failed step and often without a log; Claude cannot fix that and
+          # would only use up an attempt. The watchdog re-runs those jobs
+          # (rule "CI failed without a failed step").
+          phantom=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq \
+            '[.jobs[] | select(.conclusion == "failure")] | length > 0 and all(.[]; all(.steps[]; .conclusion != "failure"))')
+          [[ $phantom == false ]] || stop "No failed job has a failed step (the runner died); no fix attempt, the watchdog re-runs the jobs."
+
           attempts=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq "[.[] | select(.body | contains(\"$MARKER\"))] | length" |
             awk '{s += $1} END {print s + 0}')

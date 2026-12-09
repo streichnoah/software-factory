@@ -10,6 +10,8 @@
 #     - merge conflicts with main          -> start the Conflicts workflow (a PR
 #                                             with conflicts gets no CI at all)
 #     - head commit without CI run         -> close and reopen the PR (new CI)
+#     - CI failed without a failed step    -> re-run its failed jobs (the
+#                                             runner died; Fix CI skips it)
 #     - CI failed, no fix round followed   -> close and reopen the PR
 #     - CI green, review never started     -> close and reopen the PR
 #     - review run failed or was cancelled -> re-run its failed jobs
@@ -119,6 +121,13 @@ rerun_failed() {
   gh run rerun "$1" -R "$REPO" --failed
 }
 
+# True when the run has failed jobs and none of them has a failed step: the
+# runner died (crash, lost connection), the code was never judged.
+phantom_failure() {
+  [[ $(gh api "repos/$REPO/actions/runs/$1/jobs" --jq \
+    '[.jobs[] | select(.conclusion == "failure")] | length > 0 and all(.[]; all(.steps[]; .conclusion != "failure"))') == true ]]
+}
+
 relabel() {
   GH_TOKEN=$APP_TOKEN gh issue edit "$1" -R "$REPO" --remove-label claude >/dev/null
   GH_TOKEN=$APP_TOKEN gh issue edit "$1" -R "$REPO" --add-label claude >/dev/null
@@ -181,6 +190,10 @@ check_pr() {
     return
   fi
   conclusion=$(jq -r .conclusion <<<"$ci")
+  if [[ $conclusion == failure ]] && phantom_failure "$(jq -r .id <<<"$ci")"; then
+    restart "$n" "ci-$sha" "CI failed for \`${sha:0:7}\` without a failed step, so the runner died." rerun_failed "$(jq -r .id <<<"$ci")"
+    return
+  fi
   if [[ $conclusion != success ]]; then
     restart "$n" "ci-$sha" "CI ended with \`$conclusion\` for \`${sha:0:7}\`, but no fix followed for $age min." reopen_pr "$n"
     return
